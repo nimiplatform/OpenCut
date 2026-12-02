@@ -9,13 +9,11 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-import Link from "next/link";
 import { RenameProjectDialog } from "@/project/components/rename-project-dialog";
 import { DeleteProjectDialog } from "@/project/components/delete-project-dialog";
-import { useRouter } from "next/navigation";
+import { useNavigate } from "react-router-dom";
 import { FaDiscord } from "react-icons/fa6";
 import { ExportButton } from "./export-button";
-import { FeedbackPopover } from "@/feedback/components/feedback-popover";
 import { ThemeToggle } from "../theme-toggle";
 import { DEFAULT_LOGO_URL } from "@/site/brand";
 import { SOCIAL_LINKS } from "@/site/social";
@@ -24,7 +22,6 @@ import { useEditor } from "@/editor/use-editor";
 import { CommandIcon, Logout05Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ShortcutsDialog } from "@/actions/components/shortcuts-dialog";
-import Image from "next/image";
 import { cn } from "@/utils/ui";
 
 export function EditorHeader() {
@@ -35,7 +32,7 @@ export function EditorHeader() {
 				<EditableProjectName />
 			</div>
 			<nav className="flex items-center gap-2">
-				<FeedbackPopover />
+				<Button variant="outline" asChild><a href="https://github.com/nimiplatform/OpenCut/issues/new" target="_blank" rel="noreferrer">Send feedback</a></Button>
 				<ExportButton />
 				<ThemeToggle />
 			</nav>
@@ -48,7 +45,7 @@ function ProjectDropdown() {
 		"delete" | "rename" | "shortcuts" | null
 	>(null);
 	const [isExiting, setIsExiting] = useState(false);
-	const router = useRouter();
+	const navigate = useNavigate();
 	const editor = useEditor();
 	const activeProject = useEditor((e) => e.project.getActive());
 
@@ -63,7 +60,7 @@ function ProjectDropdown() {
 			console.error("Failed to prepare project exit:", error);
 		} finally {
 			editor.project.closeProject();
-			router.push("/projects");
+			navigate("/projects");
 		}
 	};
 
@@ -95,7 +92,7 @@ function ProjectDropdown() {
 				await editor.project.deleteProjects({
 					ids: [activeProject.metadata.id],
 				});
-				router.push("/projects");
+				navigate("/projects");
 			} catch (error) {
 				toast.error("Failed to delete project", {
 					description:
@@ -112,7 +109,7 @@ function ProjectDropdown() {
 			<DropdownMenu>
 				<DropdownMenuTrigger asChild>
 					<Button variant="ghost" size="icon" className="p-1 rounded-sm size-8">
-						<Image
+						<img
 							src={DEFAULT_LOGO_URL}
 							alt="Project thumbnail"
 							width={32}
@@ -140,13 +137,13 @@ function ProjectDropdown() {
 					<DropdownMenuSeparator />
 
 					<DropdownMenuItem asChild icon={<FaDiscord className="size-4!" />}>
-						<Link
+						<a
 							href={SOCIAL_LINKS.discord}
 							target="_blank"
 							rel="noopener noreferrer"
 						>
 							Discord
-						</Link>
+						</a>
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>

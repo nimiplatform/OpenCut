@@ -151,8 +151,9 @@ function interleaveAudioBuffer({
 	return interleavedSamples;
 }
 
-function createWavBlob({ samples }: { samples: Float32Array }): Blob {
-	const numChannels = NUM_CHANNELS;
+export function createWavBlob({
+  samples, numChannels = NUM_CHANNELS, sampleRate = SAMPLE_RATE,
+}: { samples: Float32Array; numChannels?: number; sampleRate?: number }): Blob {
 	const bitsPerSample = 16;
 	const bytesPerSample = bitsPerSample / 8;
 	const numSamples = samples.length / numChannels;
@@ -170,8 +171,8 @@ function createWavBlob({ samples }: { samples: Float32Array }): Blob {
 	view.setUint32(16, 16, true);
 	view.setUint16(20, 1, true);
 	view.setUint16(22, numChannels, true);
-	view.setUint32(24, SAMPLE_RATE, true);
-	view.setUint32(28, SAMPLE_RATE * numChannels * bytesPerSample, true);
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
 	view.setUint16(32, numChannels * bytesPerSample, true);
 	view.setUint16(34, bitsPerSample, true);
 

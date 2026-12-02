@@ -94,22 +94,26 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: .
           merge-multiple: true
 
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Prepare dependency release
+        id: media
+        shell: bash
         run: |
-          version="$(jq -r .version crates/media/setup/ffmpeg.json)"
-          tag="ffmpeg-$version-${{ inputs.build }}"
-          source="$(jq -r .source.url crates/media/setup/ffmpeg.json)"
-          cd dist
+          echo "version=$(jq -r .version crates/media/setup/ffmpeg.json)" >> "$GITHUB_OUTPUT"
+          echo "source=$(jq -r .source.url crates/media/setup/ffmpeg.json)" >> "$GITHUB_OUTPUT"
           sha256sum ffmpeg-*.tar.gz > checksums.sha256
-          # A prerelease, so it never shows as the app's latest release.
-          gh release create "$tag" ffmpeg-*.tar.gz checksums.sha256 \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "FFmpeg $version (build ${{ inputs.build }})" \
-            --notes "Shared LGPL builds of FFmpeg $version for OpenCut's media crate, built from $source by the Media dependencies workflow. Each archive holds the exact configure flags (BUILD.md) and FFmpeg's licence. Pin them with \`bun run crates/media/setup/pin.ts $tag\`."
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ffmpeg-${{ steps.media.outputs.version }}-${{ inputs.build }}
+          target_commitish: ${{ github.sha }}
+          name: FFmpeg ${{ steps.media.outputs.version }} (build ${{ inputs.build }})
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            ffmpeg-*.tar.gz
+            checksums.sha256
+          body: Shared LGPL builds for OpenCut from ${{ steps.media.outputs.source }}. Each archive contains the configuration flags and FFmpeg license.

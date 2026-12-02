@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import Link from "next/link";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
@@ -77,9 +76,9 @@ export function ChangelogNotification() {
 
 			<div className="flex justify-end">
 				<Button asChild size="sm">
-					<Link href="/changelog" onClick={() => setRelease(null)}>
+					<a href="https://opencut.app/changelog" target="_blank" rel="noreferrer" onClick={() => setRelease(null)}>
 						See full changelog
-					</Link>
+					</a>
 				</Button>
 			</div>
 		</div>

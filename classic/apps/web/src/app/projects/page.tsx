@@ -1,8 +1,7 @@
 "use client";
 
-import Image from "next/image";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -148,7 +147,7 @@ function ProjectsHeader() {
 						<BreadcrumbList>
 							<BreadcrumbItem>
 								<BreadcrumbLink asChild>
-									<Link href="/" className="text-sm sm:text-base">
+									<Link to="/" className="text-sm sm:text-base">
 										Home
 									</Link>
 								</BreadcrumbLink>
@@ -506,13 +505,13 @@ function SortDropdown({ children }: { children: React.ReactNode }) {
 
 function NewProjectButton() {
 	const editor = useEditor();
-	const router = useRouter();
+	const navigate = useNavigate();
 
 	const handleCreateProject = async () => {
 		const projectId = await editor.project.createNewProject({
 			name: "New project",
 		});
-		router.push(`/editor/${projectId}`);
+		navigate(`/editor/${projectId}`);
 	};
 
 	return (
@@ -582,10 +581,10 @@ function ProjectItem({
 			<div className="bg-muted relative aspect-video">
 				<div className="absolute inset-0">
 					{project.thumbnail ? (
-						<Image
+						<img
 							src={project.thumbnail}
 							alt="Project thumbnail"
-							fill
+							style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
 							className="object-cover"
 						/>
 					) : (
@@ -618,10 +617,10 @@ function ProjectItem({
 		<div className="flex items-center gap-3 flex-1 min-w-0">
 			<div className="bg-muted relative size-10 rounded overflow-hidden shrink-0">
 				{project.thumbnail ? (
-					<Image
+					<img
 						src={project.thumbnail}
 						alt="Project thumbnail"
-						fill
+						style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
 						className="object-cover"
 					/>
 				) : (
@@ -664,7 +663,7 @@ function ProjectItem({
 				className="size-5 shrink-0"
 			/>
 
-			<Link href={`/editor/${project.id}`} className="flex-1 min-w-0">
+			<Link to={`/editor/${project.id}`} className="flex-1 min-w-0">
 				{listRowContent}
 			</Link>
 
@@ -689,7 +688,7 @@ function ProjectItem({
 					<div className="group relative">
 						{isGridView ? (
 							<>
-								<Link href={`/editor/${project.id}`} className="block">
+								<Link to={`/editor/${project.id}`} className="block">
 									{gridContent}
 								</Link>
 
@@ -949,7 +948,7 @@ function ProjectsSkeleton() {
 
 function EmptyState() {
 	const { searchQuery, setSearchQuery } = useProjectsStore();
-	const router = useRouter();
+	const navigate = useNavigate();
 	const editor = useEditor();
 	const savedProjects = editor.project.getSavedProjects();
 
@@ -958,7 +957,7 @@ function EmptyState() {
 			const projectId = await editor.project.createNewProject({
 				name: "New project",
 			});
-			router.push(`/editor/${projectId}`);
+			navigate(`/editor/${projectId}`);
 		} catch (error) {
 			toast.error("Failed to create project", {
 				description:

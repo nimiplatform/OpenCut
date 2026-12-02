@@ -1,0 +1,8 @@
+app_id: io.github.nimiplatform.opencut
+display_name: OpenCut
+version: 0.1.0
+npm_package_name: opencut
+cargo_package_name: opencut-shell
+native_bundle_identifier: ai.nimi.apps.io.github.nimiplatform.opencut
+package_author: OpenCut
+identity_role: scaffold-generated-authoring-input

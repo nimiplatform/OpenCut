@@ -1,4 +1,11 @@
-import { allChangelogs } from "content-collections";
+import { parse } from "yaml";
+
+type ReleaseEntry = { version: string; date: string; published: boolean; title: string; description: string; summary: string; changes: Change[]; content: string };
+const entries = import.meta.glob("./entries/*.md", { eager: true, query: "?raw", import: "default" });
+const allChangelogs: ReleaseEntry[] = Object.values(entries).map(raw => {
+  const [, metadata, content] = String(raw).split(/^---\r?$/m);
+  return { ...parse(metadata), content };
+});
 
 export type Change = { type: string; text: string };
 export type Release = (typeof allChangelogs)[number];

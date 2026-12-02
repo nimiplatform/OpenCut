@@ -1,0 +1,117 @@
+app_id: io.github.nimiplatform.opencut
+public_slug: opencut
+display_name: OpenCut
+version: 0.1.0
+profile: standalone
+manifest_role: submitted-input
+app_access: [runtime.consume]
+capability_contract_refs: [audio.transcribe]
+required_standardized_feature_refs: []
+storage_policy: { kind: nimi-mediated-default }
+desktop:
+  window: { width: 1400, height: 900, min_width: 800, min_height: 600, title_bar_style: hidden }
+local_development:
+  electron: { renderer_origin: 'http://127.0.0.1:1435' }
+  web:
+    origin: https://127.0.0.1:4485
+    redirect_uri: https://127.0.0.1:4485/
+    client_id: io.github.nimiplatform.opencut.web.dev
+    realm_environment_id: production
+    realm_url: https://realm.nimi.ai
+    official_web_url: https://nimi.ai
+    command: pnpm run dev:web-renderer
+    local:
+      origin: https://127.0.0.1:4485
+      redirect_uri: https://127.0.0.1:4485/
+      client_id: io.github.nimiplatform.opencut.web.dev
+metadata:
+  author: OpenCut
+  summary: Edit video and audio on a multitrack timeline and turn speech into editable captions.
+  homepage_url: https://github.com/nimiplatform/OpenCut
+  support_url: https://github.com/nimiplatform/OpenCut/issues
+  icon: assets/app-icon.png
+  release_notes: RELEASE_NOTES.md
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: video-media
+    secondary_genres: [creative-studio]
+    tag_ids: [video, audio, editing, local-first]
+    brand: { accent_color: '#6BB9CF', surface_tone: dark }
+    locales:
+      en:
+        display_name: OpenCut
+        tagline: Cut video, mix audio and caption speech on one timeline.
+        summary: Make a cut from your own footage. Arrange clips, adjust effects and titles, and review AI captions before exporting your video.
+        highlights:
+          - id: timeline
+            title: Edit on the timeline
+            description: Trim and layer your footage, preview each change, and export the finished cut.
+            showcase_id: timeline
+          - id: captions
+            title: Captions you can edit
+            description: Transcribe speech with your selected Nimi model or import an SRT or ASS file.
+      zh:
+        display_name: OpenCut
+        tagline: 在同一条时间线上剪视频、混音、制作字幕。
+        summary: 导入自己的素材，编排片段、调整效果和标题，核对 AI 字幕后导出成片。
+        introduction_file: NIMI_APP.zh.md
+        highlights:
+          - id: timeline
+            title: 在时间线上剪辑
+            description: 裁剪和叠放素材，边剪边预览，再导出成片。
+            showcase_id: timeline
+          - id: captions
+            title: 可编辑的字幕
+            description: 选用 Nimi 模型识别语音，也可以导入 SRT 或 ASS 字幕。
+    media:
+      icon:
+        default: assets/app-icon.png
+        alt: { en: OpenCut mark, zh: OpenCut 图标 }
+      capsule_wide:
+        default: assets/storefront/capsule.png
+        alt: { en: OpenCut above a segmented timeline, zh: OpenCut 标志与分段时间线 }
+      hero_banner:
+        default: assets/storefront/hero.png
+        focal_point: { x: 0.5, y: 0.5 }
+        alt: { en: OpenCut wordmark framed by camera lenses, zh: 镜头轮廓环绕的 OpenCut 标志 }
+      showcase:
+        - id: timeline
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          default: assets/storefront/timeline.png
+          title: { en: Your cut on the timeline, zh: 时间线上的剪辑 }
+          caption: { en: A sample project in the OpenCut desktop editor., zh: OpenCut 桌面编辑器中的示例项目。 }
+          alt: { en: OpenCut timeline and preview in a sample project, zh: 示例工程的时间线与预览区 }
+        - id: web-access
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: false
+          default: assets/storefront/web-access.png
+          title: { en: Open OpenCut on the web, zh: 在浏览器打开 OpenCut }
+          caption: { en: Sign in to the web edition with your Nimi account., zh: 使用 Nimi 账号登录网页版。 }
+          alt: { en: OpenCut web sign-in screen, zh: OpenCut 网页版登录界面 }
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: absent
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: true
+    telemetry: []
+    third_party_account: optional
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []

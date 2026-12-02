@@ -22,6 +22,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import { searchSoundEffects } from "@/sounds/freesound";
 import { useSoundSearch } from "@/sounds/use-sound-search";
 import { useSoundsStore } from "@/sounds/sounds-store";
 import type { SavedSound, SoundEffect } from "@/sounds/types";
@@ -36,6 +37,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 
 export function SoundsView() {
+	const [token, setToken] = useState("");
 	return (
 		<div className="flex h-full flex-col">
 			<Tabs defaultValue="sound-effects" className="flex h-full flex-col">
@@ -50,7 +52,15 @@ export function SoundsView() {
 					value="sound-effects"
 					className="mt-0 flex min-h-0 flex-1 flex-col p-5 pt-0"
 				>
-					<SoundEffectsView />
+					{token ? <SoundEffectsView token={token} /> : <form className="grid gap-3" onSubmit={event => {
+            event.preventDefault();
+            setToken(String(new FormData(event.currentTarget).get("token")).trim());
+          }}>
+            <label>Personal Freesound API token<Input name="token" type="password" required autoComplete="off" /></label>
+            <p className="text-sm text-muted-foreground">Search and preview sound effects with your Freesound account. The token stays in this panel and goes only to Freesound.</p>
+            <Button type="submit">Open sound library</Button>
+          </form>}
+          {token && <Button variant="text" onClick={() => setToken("")}>Change Freesound token</Button>}
 				</TabsContent>
 				<TabsContent
 					value="saved"
@@ -63,7 +73,7 @@ export function SoundsView() {
 	);
 }
 
-function SoundEffectsView() {
+function SoundEffectsView({ token }: { token: string }) {
 	const {
 		topSoundEffects,
 		isLoading,
@@ -90,6 +100,7 @@ function SoundEffectsView() {
 		hasNextPage,
 		isLoadingMore,
 	} = useSoundSearch({
+		token,
 		query: searchQuery,
 		commercialOnly: showCommercialOnly,
 	});
@@ -123,16 +134,8 @@ function SoundEffectsView() {
 					setError({ error: null });
 				}
 
-				const response = await fetch(
-					"/api/sounds/search?page_size=50&sort=downloads",
-				);
-
+				const data = await searchSoundEffects(token, new URLSearchParams({ page_size: "50", commercial_only: String(showCommercialOnly) }));
 				if (!shouldIgnore) {
-					if (!response.ok) {
-						throw new Error(`Failed to fetch: ${response.status}`);
-					}
-
-					const data = await response.json();
 					setTopSoundEffects({ sounds: data.results });
 					setHasLoaded({ loaded: true });
 

@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import type { CSSProperties } from "react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -393,7 +392,7 @@ function StickerItem({
 					{displayName}
 				</span>
 			) : (
-				<Image
+				<img
 					src={item.previewUrl}
 					alt={displayName}
 					width={64}
@@ -409,7 +408,7 @@ function StickerItem({
 					}
 					onError={() => setHasImageError(true)}
 					loading="lazy"
-					unoptimized
+
 				/>
 			)}
 		</div>

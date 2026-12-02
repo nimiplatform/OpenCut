@@ -1,4 +1,3 @@
-import Image from "next/image";
 import type { GuideDefinition } from "@/guides/types";
 import { TikTokLayout } from "./tiktok-layout";
 
@@ -10,14 +9,14 @@ function PlatformLogo({
 	className?: string;
 }) {
 	return (
-		<Image
+		<img
 			src={`https://cdn.brandfetch.io/${domain}/w/64/h/64`}
 			alt=""
 			width={18}
 			height={18}
 			className={className}
 			draggable={false}
-			unoptimized
+
 		/>
 	);
 }

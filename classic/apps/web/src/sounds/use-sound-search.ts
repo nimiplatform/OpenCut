@@ -1,10 +1,13 @@
+import { searchSoundEffects } from "./freesound";
 import { useEffect } from "react";
 import { useSoundsStore } from "@/sounds/sounds-store";
 
 export function useSoundSearch({
+	token,
 	query,
 	commercialOnly,
 }: {
+	token: string;
 	query: string;
 	commercialOnly: boolean;
 }) {
@@ -47,25 +50,16 @@ export function useSoundSearch({
 			}
 
 			searchParams.set("commercial_only", commercialOnly.toString());
-			const response = await fetch(
-				`/api/sounds/search?${searchParams.toString()}`,
-			);
-
-			if (response.ok) {
-				const data = await response.json();
-
-				if (query.trim()) {
-					appendSearchResults(data.results);
-				} else {
-					appendTopSounds(data.results);
-				}
-
-				setCurrentPage({ page: nextPage });
-				setHasNextPage({ hasNext: !!data.next });
-				setTotalCount(data.count);
+			const data = await searchSoundEffects(token, searchParams);
+			if (query.trim()) {
+				appendSearchResults({ results: data.results });
 			} else {
-				setSearchError({ error: `Load more failed: ${response.status}` });
+				appendTopSounds({ results: data.results });
 			}
+
+			setCurrentPage({ page: nextPage });
+			setHasNextPage({ hasNext: !!data.next });
+			setTotalCount({ count: data.count });
 		} catch (err) {
 			setSearchError({
 				error: err instanceof Error ? err.message : "Load more failed",
@@ -95,21 +89,13 @@ export function useSoundSearch({
 				setSearchError({ error: null });
 				resetPagination();
 
-				const response = await fetch(
-					`/api/sounds/search?q=${encodeURIComponent(query)}&type=effects&page=1`,
-				);
-
+				const data = await searchSoundEffects(token, new URLSearchParams({ q: query, page: "1", commercial_only: String(commercialOnly) }));
 				if (!ignore) {
-					if (response.ok) {
-						const data = await response.json();
-						setSearchResults({ results: data.results });
-						setLastSearchQuery({ query: query });
-						setHasNextPage({ hasNext: !!data.next });
-						setTotalCount({ count: data.count });
-						setCurrentPage({ page: 1 });
-					} else {
-						setSearchError({ error: `Search failed: ${response.status}` });
-					}
+					setSearchResults({ results: data.results });
+					setLastSearchQuery({ query: query });
+					setHasNextPage({ hasNext: !!data.next });
+					setTotalCount({ count: data.count });
+					setCurrentPage({ page: 1 });
 				}
 			} catch (err) {
 				if (!ignore) {
@@ -130,6 +116,8 @@ export function useSoundSearch({
 		};
 	}, [
 		query,
+		token,
+		commercialOnly,
 		lastSearchQuery,
 		searchResults.length,
 		setSearchResults,

@@ -1,4 +1,11 @@
-@import "tailwindcss";
+@import "@nimiplatform/kit/ui/styles.css";
+@import "@nimiplatform/kit/ui/themes/light.css";
+@import "@nimiplatform/kit/ui/themes/dark.css";
+@import "@nimiplatform/kit/ui/themes/nimi-accent.css";
+@import "tailwindcss" source(none);
+@source "..";
+@source "../../../../../src";
+@source "../../../../../node_modules/@nimiplatform/kit/dist/**/*.{js,mjs}";
 
 /* Custom variant for dark mode */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -289,3 +296,8 @@
     @apply bg-background text-foreground;
   }
 }
+
+body { background: var(--background); color: var(--foreground); }
+.opencut-window { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+.opencut-workspace { flex: 1; min-height: 0; overflow: auto; }
+.opencut-workspace .h-screen { height: 100%; }

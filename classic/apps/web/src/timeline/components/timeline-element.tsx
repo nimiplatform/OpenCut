@@ -60,7 +60,6 @@ import {
 import { useElementSelection } from "@/timeline/hooks/element/use-element-selection";
 import { resolveStickerId } from "@/stickers";
 import { buildGraphicPreviewUrl } from "@/graphics";
-import Image from "next/image";
 import {
 	ScissorIcon,
 	Delete02Icon,
@@ -938,7 +937,7 @@ function StickerElementContent({
 }) {
 	return (
 		<div className="flex size-full items-center gap-2 pl-2">
-			<Image
+			<img
 				src={resolveStickerId({
 					stickerId: element.stickerId,
 					options: { width: 20, height: 20 },
@@ -947,7 +946,7 @@ function StickerElementContent({
 				className="size-4 shrink-0"
 				width={20}
 				height={20}
-				unoptimized
+
 			/>
 			<span className="truncate text-xs text-white">{element.name}</span>
 		</div>
@@ -961,7 +960,7 @@ function GraphicElementContent({
 }) {
 	return (
 		<div className="flex size-full items-center gap-2 pl-2">
-			<Image
+			<img
 				src={buildGraphicPreviewUrl({
 					definitionId: element.definitionId,
 					params: element.params,
@@ -971,7 +970,7 @@ function GraphicElementContent({
 				className="size-4 shrink-0"
 				width={20}
 				height={20}
-				unoptimized
+
 			/>
 			<span className="truncate text-xs text-white">{element.name}</span>
 		</div>

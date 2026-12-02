@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { Button } from "../ui/button";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { useRouter } from "next/navigation";
+import { useNavigate } from "react-router-dom";
 
 const STORAGE_KEY = "mobile-acknowledged";
 
@@ -14,7 +13,7 @@ interface MobileGateProps {
 }
 
 export function MobileGate({ children }: MobileGateProps) {
-	const router = useRouter();
+	const navigate = useNavigate();
 	const [show, setShow] = useState<boolean | null>(null);
 
 	useEffect(() => {
@@ -32,7 +31,7 @@ export function MobileGate({ children }: MobileGateProps) {
 	};
 
 	const handleGoBack = () => {
-		router.back();
+		navigate(-1);
 	};
 
 	return (
@@ -60,10 +59,10 @@ export function MobileGate({ children }: MobileGateProps) {
 				<div className="flex items-center gap-3">
 					<Button onClick={handleContinue}>Take a look anyway</Button>
 					<Button variant="ghost" asChild>
-						<Link href="/roadmap" className="flex items-center gap-1">
+						<a href="https://opencut.app/roadmap" target="_blank" rel="noreferrer" className="flex items-center gap-1">
 							Roadmap
 							<HugeiconsIcon icon={ArrowRight01Icon} size={14} />
-						</Link>
+						</a>
 					</Button>
 				</div>
 			</div>

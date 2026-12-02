@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useMemo, useState } from "react";
 import { PanelView } from "@/components/editor/panels/assets/views/base-panel";
 import { MediaDragOverlay } from "@/components/editor/panels/assets/drag-overlay";
@@ -446,14 +445,14 @@ function MediaPreview({
 	if (item.type === "image") {
 		return (
 			<div className="relative flex size-full items-center justify-center bg-muted">
-				<Image
+				<img
 					src={item.url ?? ""}
 					alt={item.name}
-					fill
+					style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
 					sizes="100vw"
 					className="object-cover"
 					loading="lazy"
-					unoptimized
+
 				/>
 			</div>
 		);
@@ -463,14 +462,14 @@ function MediaPreview({
 		if (item.thumbnailUrl) {
 			return (
 				<div className="relative size-full">
-					<Image
+					<img
 						src={item.thumbnailUrl}
 						alt={item.name}
-						fill
+						style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
 						sizes="100vw"
 						className="rounded object-cover"
 						loading="lazy"
-						unoptimized
+
 					/>
 					{shouldShowDurationBadge ? (
 						<MediaDurationBadge duration={item.duration} />

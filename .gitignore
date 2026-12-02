@@ -8,3 +8,8 @@ docs/
 
 # moon runtime cache
 .moon/cache/
+
+# Local Nimi development outputs
+.nimi/local/
+dist-web/
+.vite/

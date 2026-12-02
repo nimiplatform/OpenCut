@@ -7,20 +7,17 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { extractTimelineAudio } from "@/media/mediabunny";
 import { useEditor } from "@/editor/use-editor";
 import { TRANSCRIPTION_DIAGNOSTICS_SCOPE } from "@/transcription/diagnostics";
-import { DEFAULT_TRANSCRIPTION_SAMPLE_RATE } from "@/transcription/audio";
 import { TRANSCRIPTION_LANGUAGES } from "@/transcription/supported-languages";
 import type {
 	CaptionChunk,
 	TranscriptionLanguage,
-	TranscriptionProgress,
 } from "@/transcription/types";
-import { transcriptionService } from "@/services/transcription/service";
-import { decodeAudioToFloat32 } from "@/media/audio";
-import { buildCaptionChunks } from "@/transcription/caption";
+import { transcribeTimeline } from "@/services/transcription/service";
+import { useNimiAppSession } from "@nimiplatform/kit/auth/app";
 import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
 import { parseSubtitleFile } from "@/subtitles/parse";
 import { Spinner } from "@/components/ui/spinner";
@@ -91,22 +88,14 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
+	const { snapshot } = useNimiAppSession();
+	const request = useRef<AbortController | null>(null);
+	useEffect(() => () => request.current?.abort(), []);
 	const isProcessing = processing.status === "processing";
 
 	const activeDiagnostics = useEditor((e) =>
 		e.diagnostics.getActive({ scope: TRANSCRIPTION_DIAGNOSTICS_SCOPE }),
 	);
-
-	const handleProgress = (progress: TranscriptionProgress) => {
-		if (progress.status === "loading-model") {
-			dispatch({
-				type: "update_step",
-				step: `Loading model ${Math.round(progress.progress)}%`,
-			});
-		} else if (progress.status === "transcribing") {
-			dispatch({ type: "update_step", step: "Transcribing..." });
-		}
-	};
 
 	const insertCaptions = ({
 		captions,
@@ -118,29 +107,28 @@ export function Captions() {
 	};
 
 	const handleGenerateTranscript = async () => {
+		if (snapshot.runtime.status !== "connected" || request.current) return;
+		const scope = snapshot.runtime.scope;
+		const controller = new AbortController();
+		request.current = controller;
+		const signal = AbortSignal.any([scope.signal, controller.signal]);
+		const scene = editor.scenes.getActiveScene();
+		const projectId = editor.project.getActive().metadata.id;
 		dispatch({ type: "start", step: "Extracting audio..." });
 		try {
 			const audioBlob = await extractTimelineAudio({
-				tracks: editor.scenes.getActiveScene().tracks,
+				tracks: scene.tracks,
 				mediaAssets: editor.media.getAssets(),
 				totalDuration: editor.timeline.getTotalDuration(),
 			});
 
-			dispatch({ type: "update_step", step: "Preparing audio..." });
-			const { samples } = await decodeAudioToFloat32({
-				audioBlob,
-				sampleRate: DEFAULT_TRANSCRIPTION_SAMPLE_RATE,
-			});
-
-			const result = await transcriptionService.transcribe({
-				audioData: samples,
-				language: selectedLanguage === "auto" ? undefined : selectedLanguage,
-				onProgress: handleProgress,
-			});
-
-			dispatch({ type: "update_step", step: "Generating captions..." });
-			const captionChunks = buildCaptionChunks({ segments: result.segments });
-
+			signal.throwIfAborted();
+			dispatch({ type: "update_step", step: "Transcribing with Nimi..." });
+			const captionChunks = await transcribeTimeline(scope, audioBlob, selectedLanguage, signal);
+			signal.throwIfAborted();
+			if (editor.project.getActiveOrNull()?.metadata.id !== projectId || editor.scenes.getActiveSceneOrNull()?.id !== scene.id) {
+				throw new Error("The active project or scene changed. Generate captions again.");
+			}
 			if (!insertCaptions({ captions: captionChunks })) {
 				dispatch({ type: "fail", error: "No captions were generated" });
 				return;
@@ -148,6 +136,12 @@ export function Captions() {
 
 			dispatch({ type: "succeed", warnings: [] });
 		} catch (error) {
+			if (signal.aborted) {
+				dispatch({ type: "fail", error: controller.signal.aborted
+					? "Transcription cancelled."
+					: "The Nimi connection ended. Reconnect to generate captions." });
+				return;
+			}
 			console.error("Transcription failed:", error);
 			dispatch({
 				type: "fail",
@@ -156,6 +150,8 @@ export function Captions() {
 						? error.message
 						: "An unexpected error occurred",
 			});
+		} finally {
+			request.current = null;
 		}
 	};
 
@@ -313,11 +309,12 @@ export function Captions() {
 						type="button"
 						className="mt-auto w-full"
 						onClick={handleGenerateTranscript}
-						disabled={isProcessing || activeDiagnostics.length > 0}
+						disabled={isProcessing || snapshot.runtime.status !== "connected" || activeDiagnostics.length > 0}
 					>
 						{isProcessing && <Spinner className="mr-1" />}
-						{isProcessing ? processing.step : "Generate transcript"}
+						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
+					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
 					{error && (
 						<div className="bg-destructive/10 border-destructive/20 rounded-md border p-3">
 							<p className="text-destructive text-sm">{error}</p>
