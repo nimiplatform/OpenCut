@@ -16,7 +16,7 @@ export async function transcribeTimeline(scope: NimiAppScope, audio: Blob, langu
     appId: 'io.github.nimiplatform.opencut',
     surfaceId: 'subtitles',
     scenarioId: crypto.randomUUID(),
-    audio: { type: 'bytes', bytes, mimeType: audio.type },
+    audio: { type: 'bytes', bytes, mimeType: wav.type },
     timestamps: true,
     ...(language === 'auto' ? {} : { language }),
     signal,
