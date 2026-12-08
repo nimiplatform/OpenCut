@@ -7,7 +7,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useContext, useEffect, useReducer, useRef, useState } from "react";
 import { extractTimelineAudio } from "@/media/mediabunny";
 import { useEditor } from "@/editor/use-editor";
 import { TRANSCRIPTION_DIAGNOSTICS_SCOPE } from "@/transcription/diagnostics";
@@ -16,8 +16,9 @@ import type {
 	CaptionChunk,
 	TranscriptionLanguage,
 } from "@/transcription/types";
+import { OpenCaptionModelSettings } from "@/subtitles/model-settings";
 import { transcribeTimeline } from "@/services/transcription/service";
-import { useNimiAppSession } from "@nimiplatform/kit/auth/app";
+import { useNimiShellState } from "@/nimi/shell-context";
 import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
 import { parseSubtitleFile } from "@/subtitles/parse";
 import { Spinner } from "@/components/ui/spinner";
@@ -88,7 +89,9 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
-	const { snapshot } = useNimiAppSession();
+	const { snapshot } = useNimiShellState();
+	const openSettings = useContext(OpenCaptionModelSettings);
+	const zh = navigator.language.startsWith("zh");
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
 	const isProcessing = processing.status === "processing";
@@ -142,7 +145,7 @@ export function Captions() {
 					: "The Nimi connection ended. Reconnect to generate captions." });
 				return;
 			}
-			console.error("Transcription failed:", error);
+
 			dispatch({
 				type: "fail",
 				error:
@@ -259,7 +262,8 @@ export function Captions() {
 							type="button"
 							variant="outline"
 							size="sm"
-							onClick={handleImportClick}
+							aria-label="Import subtitles"
+						onClick={handleImportClick}
 							disabled={isProcessing}
 							className="items-center justify-center gap-1.5"
 						>
@@ -307,13 +311,18 @@ export function Captions() {
 
 					<Button
 						type="button"
-						className="mt-auto w-full"
+						className="mt-auto h-auto min-h-9 w-full whitespace-normal px-2 py-2 leading-tight"
 						onClick={handleGenerateTranscript}
 						disabled={isProcessing || snapshot.runtime.status !== "connected" || activeDiagnostics.length > 0}
 					>
 						{isProcessing && <Spinner className="mr-1" />}
 						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
+					{openSettings ? (
+						<Button type="button" variant="text" onClick={openSettings}>{zh ? "配置字幕模型" : "Configure caption model"}</Button>
+					) : (
+						<p role="status" className="text-sm text-muted-foreground">{zh ? "连接 Nimi 后即可生成字幕。你仍可手动编辑或导入字幕。" : "Reconnect to Nimi to generate captions. You can still edit or import subtitles."}</p>
+					)}
 					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
 					{error && (
 						<div className="bg-destructive/10 border-destructive/20 rounded-md border p-3">

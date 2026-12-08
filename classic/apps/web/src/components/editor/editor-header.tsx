@@ -6,17 +6,15 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
-	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { RenameProjectDialog } from "@/project/components/rename-project-dialog";
 import { DeleteProjectDialog } from "@/project/components/delete-project-dialog";
 import { useNavigate } from "react-router-dom";
-import { FaDiscord } from "react-icons/fa6";
 import { ExportButton } from "./export-button";
+import { useOpenCutTheme } from "@/nimi/shell-context";
 import { ThemeToggle } from "../theme-toggle";
 import { DEFAULT_LOGO_URL } from "@/site/brand";
-import { SOCIAL_LINKS } from "@/site/social";
 import { toast } from "sonner";
 import { useEditor } from "@/editor/use-editor";
 import { CommandIcon, Logout05Icon } from "@hugeicons/core-free-icons";
@@ -25,6 +23,11 @@ import { ShortcutsDialog } from "@/actions/components/shortcuts-dialog";
 import { cn } from "@/utils/ui";
 
 export function EditorHeader() {
+	const { scheme, setScheme } = useOpenCutTheme();
+	const select = (next: "dark" | "light") => {
+		localStorage.setItem("theme", next);
+		setScheme(next);
+	};
 	return (
 		<header className="bg-background flex h-[3.4rem] items-center justify-between px-3 pt-0.5">
 			<div className="flex items-center gap-1">
@@ -32,9 +35,8 @@ export function EditorHeader() {
 				<EditableProjectName />
 			</div>
 			<nav className="flex items-center gap-2">
-				<Button variant="outline" asChild><a href="https://github.com/nimiplatform/OpenCut/issues/new" target="_blank" rel="noreferrer">Send feedback</a></Button>
 				<ExportButton />
-				<ThemeToggle />
+				<ThemeToggle colorScheme={{ scheme, select }} />
 			</nav>
 		</header>
 	);
@@ -134,17 +136,6 @@ function ProjectDropdown() {
 						Shortcuts
 					</DropdownMenuItem>
 
-					<DropdownMenuSeparator />
-
-					<DropdownMenuItem asChild icon={<FaDiscord className="size-4!" />}>
-						<a
-							href={SOCIAL_LINKS.discord}
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							Discord
-						</a>
-					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
 			<RenameProjectDialog

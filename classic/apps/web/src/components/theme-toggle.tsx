@@ -9,15 +9,19 @@ import { HugeiconsIcon } from "@hugeicons/react";
 interface ThemeToggleProps {
 	className?: string;
 	iconClassName?: string;
+	colorScheme?: { scheme: string; select: (scheme: "dark" | "light") => void };
 	onToggle?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function ThemeToggle({
 	className,
 	iconClassName,
+	colorScheme,
 	onToggle,
 }: ThemeToggleProps) {
-	const { theme, setTheme } = useTheme();
+	const fallback = useTheme();
+	const theme = colorScheme?.scheme ?? fallback.theme;
+	const setTheme = colorScheme?.select ?? fallback.setTheme;
 
 	return (
 		<Button
