@@ -25,7 +25,7 @@ ai_slots:
 storage_policy:
   kind: nimi-mediated-default
 desktop:
-  window: { width: 1400, height: 900, min_width: 800, min_height: 600, title_bar_style: hidden }
+  window: { width: 1400, height: 900, min_width: 800, min_height: 600 }
 local_development:
   electron: { renderer_origin: 'http://127.0.0.1:1435' }
   web:

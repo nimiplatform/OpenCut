@@ -51,20 +51,54 @@ function normalizeBookmarks({ raw }: { raw: unknown }): Bookmark[] {
 		.filter((b): b is Bookmark => b !== null);
 }
 
+const BASE_STORAGE_CONFIG: StorageConfig = {
+	projectsDb: "video-editor-projects",
+	mediaDb: "video-editor-media",
+	savedSoundsDb: "video-editor-saved-sounds",
+	version: 1,
+};
+
+function shortScopeHash(value: string): string {
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < value.length; index += 1) {
+		hash ^= value.charCodeAt(index);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function sanitizeStorageAccountScope(
+	accountId: string | null | undefined,
+): string | null {
+	const trimmed = typeof accountId === "string" ? accountId.trim() : "";
+	if (!trimmed) return null;
+	let encoded = "";
+	for (const char of trimmed) {
+		if (/^[A-Za-z0-9_-]$/.test(char)) {
+			encoded += char;
+		} else {
+			const bytes = new TextEncoder().encode(char);
+			for (const byte of bytes) {
+				encoded += `_${byte.toString(16).padStart(2, "0")}`;
+			}
+		}
+	}
+	if (!encoded) return null;
+	if (encoded.length > 80) {
+		return `acct-${encoded.slice(0, 71)}-${shortScopeHash(trimmed)}`;
+	}
+	return `acct-${encoded}`;
+}
+
 class StorageService {
 	private projectsAdapter: IndexedDBAdapter<SerializedProject>;
 	private savedSoundsAdapter: IndexedDBAdapter<SavedSoundsData>;
 	private config: StorageConfig;
+	private accountScope: string | null = null;
 	private migrationsPromise: Promise<void> | null = null;
 
 	constructor() {
-		this.config = {
-			projectsDb: "video-editor-projects",
-			mediaDb: "video-editor-media",
-			savedSoundsDb: "video-editor-saved-sounds",
-			version: 1,
-		};
-
+		this.config = this.buildConfig(null);
 		this.projectsAdapter = new IndexedDBAdapter<SerializedProject>({
 			dbName: this.config.projectsDb,
 			storeName: "projects",
@@ -78,26 +112,82 @@ class StorageService {
 		});
 	}
 
+	private buildConfig(scope: string | null): StorageConfig {
+		if (!scope) {
+			return { ...BASE_STORAGE_CONFIG };
+		}
+		return {
+			projectsDb: `${BASE_STORAGE_CONFIG.projectsDb}-${scope}`,
+			mediaDb: `${BASE_STORAGE_CONFIG.mediaDb}-${scope}`,
+			savedSoundsDb: `${BASE_STORAGE_CONFIG.savedSoundsDb}-${scope}`,
+			version: BASE_STORAGE_CONFIG.version,
+		};
+	}
+
+	setAccountScope(accountId: string | null | undefined): string | null {
+		const nextScope = sanitizeStorageAccountScope(accountId);
+		if (nextScope === this.accountScope) {
+			return this.accountScope;
+		}
+		this.accountScope = nextScope;
+		this.config = this.buildConfig(nextScope);
+		this.projectsAdapter = new IndexedDBAdapter<SerializedProject>({
+			dbName: this.config.projectsDb,
+			storeName: "projects",
+			version: this.config.version,
+		});
+		this.savedSoundsAdapter = new IndexedDBAdapter<SavedSoundsData>({
+			dbName: this.config.savedSoundsDb,
+			storeName: "saved-sounds",
+			version: this.config.version,
+		});
+		this.migrationsPromise = null;
+		return this.accountScope;
+	}
+
+	getAccountScope(): string | null {
+		return this.accountScope;
+	}
+
+	getProjectsDbName(): string {
+		return this.config.projectsDb;
+	}
+
+	getProjectMediaStorageNames({ projectId }: { projectId: string }): {
+		mediaDbName: string;
+		opfsDirectoryName: string;
+	} {
+		return {
+			mediaDbName: `${this.config.mediaDb}-${projectId}`,
+			opfsDirectoryName: this.accountScope
+				? `media-files-${this.accountScope}-${projectId}`
+				: `media-files-${projectId}`,
+		};
+	}
+
 	private async ensureMigrations(): Promise<void> {
 		if (this.migrationsPromise) {
 			await this.migrationsPromise;
 			return;
 		}
 
-		this.migrationsPromise = runStorageMigrations({ migrations }).then(
-			() => undefined,
-		);
+		this.migrationsPromise = runStorageMigrations({
+			migrations,
+			projectsDbName: this.config.projectsDb,
+		}).then(() => undefined);
 		await this.migrationsPromise;
 	}
 
 	private getProjectMediaAdapters({ projectId }: { projectId: string }) {
+		const { mediaDbName, opfsDirectoryName } =
+			this.getProjectMediaStorageNames({ projectId });
 		const mediaMetadataAdapter = new IndexedDBAdapter<MediaAssetData>({
-			dbName: `${this.config.mediaDb}-${projectId}`,
+			dbName: mediaDbName,
 			storeName: "media-metadata",
 			version: this.config.version,
 		});
 
-		const mediaAssetsAdapter = new OPFSAdapter(`media-files-${projectId}`);
+		const mediaAssetsAdapter = new OPFSAdapter(opfsDirectoryName);
 
 		return { mediaMetadataAdapter, mediaAssetsAdapter };
 	}

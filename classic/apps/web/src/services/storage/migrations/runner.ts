@@ -24,9 +24,11 @@ const MIN_MIGRATION_DISPLAY_MS = 1000;
 export async function runStorageMigrations({
 	migrations,
 	onProgress,
+	projectsDbName = "video-editor-projects",
 }: {
 	migrations: StorageMigration[];
 	onProgress?: (progress: MigrationProgress) => void;
+	projectsDbName?: string;
 }): Promise<StorageMigrationResult> {
 	// One-time cleanup: delete the old global version database
 	if (!hasCleanedUpMetaDb) {
@@ -38,7 +40,7 @@ export async function runStorageMigrations({
 		hasCleanedUpMetaDb = true;
 	}
 
-	const projectsAdapter = new IndexedDBAdapter<ProjectRecord>({ dbName: "video-editor-projects", storeName: "projects", version: 1 });
+	const projectsAdapter = new IndexedDBAdapter<ProjectRecord>({ dbName: projectsDbName, storeName: "projects", version: 1 });
 
 	const projects = await projectsAdapter.getAll();
 

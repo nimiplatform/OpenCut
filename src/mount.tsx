@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { EditorCore } from '@/core';
+import { storageService } from '@/services/storage/service';
 import { NimiShellProvider, OpenCutThemeProvider, useNimiShellState } from '@/nimi/shell-context';
 import { OpenCaptionModelSettings } from '@/subtitles/model-settings';
 import Projects from '@/app/projects/page';
@@ -16,11 +17,16 @@ function EditorWorkspace() {
 
   useEffect(() => {
     const editor = EditorCore.getInstance();
+    const mountedAccountScope = storageService.getAccountScope();
     return () => {
       editor.playback.pause();
       editor.save.stop();
       EditorCore.reset();
-      if (editor.project.getActiveOrNull() && editor.save.getIsDirty()) {
+      if (
+        storageService.getAccountScope() === mountedAccountScope
+        && editor.project.getActiveOrNull()
+        && editor.save.getIsDirty()
+      ) {
         void editor.save.flush().finally(() => editor.project.closeProject());
       } else {
         editor.project.closeProject();
@@ -55,10 +61,12 @@ function EditorWorkspace() {
 }
 
 function OpenCutApp() {
-  const { viewKey } = useNimiShellState();
+  const { viewKey, accountId } = useNimiShellState();
+  storageService.setAccountScope(accountId);
+  const workspaceKey = accountId ? `${accountId}:${viewKey}` : viewKey;
   return (
     <div className="opencut-window">
-      <EditorWorkspace key={viewKey} />
+      <EditorWorkspace key={workspaceKey} />
     </div>
   );
 }

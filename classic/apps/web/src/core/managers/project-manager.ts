@@ -69,6 +69,7 @@ export class ProjectManager {
 		this.storageMigrationPromise = (async () => {
 			await runStorageMigrations({
 				migrations,
+				projectsDbName: storageService.getProjectsDbName(),
 				onProgress: (progress: MigrationProgress) => {
 					this.migrationState = progress;
 					this.notify();

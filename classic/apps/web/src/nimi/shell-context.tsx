@@ -20,6 +20,7 @@ export interface NimiShellState {
   readonly shell: NimiShellElement | null;
   readonly scope: NimiAppScope | null;
   readonly snapshot: NimiAppSessionSnapshot;
+  readonly accountId: string | null;
   readonly viewKey: string;
   readonly openModelDrawer: (slotId?: string) => void;
 }
@@ -28,6 +29,7 @@ const NimiShellContext = createContext<NimiShellState>({
   shell: null,
   scope: null,
   snapshot: EMPTY_SNAPSHOT,
+  accountId: null,
   viewKey: 'pending',
   openModelDrawer: () => {},
 });
@@ -80,6 +82,10 @@ export function NimiShellProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const accountId = snapshot.identity.status === 'signed-in'
+    ? snapshot.identity.user?.accountId ?? snapshot.identity.viewKey ?? null
+    : null;
+
   const viewKey = snapshot.webView?.viewKey
     ?? (snapshot.identity.status === 'signed-in' ? snapshot.identity.viewKey : scope?.viewKey)
     ?? 'default';
@@ -89,7 +95,7 @@ export function NimiShellProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <NimiShellContext.Provider value={{ shell, scope, snapshot, viewKey, openModelDrawer }}>
+    <NimiShellContext.Provider value={{ shell, scope, snapshot, accountId, viewKey, openModelDrawer }}>
       {children}
     </NimiShellContext.Provider>
   );
