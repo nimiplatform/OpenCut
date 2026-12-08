@@ -2,9 +2,14 @@ import {
 	IndexedDBAdapter,
 	deleteDatabase,
 } from "@/services/storage/indexeddb-adapter";
+import type { StorageAdapter } from "@/services/storage/types";
 import type { StorageMigration } from "./base";
 import type { ProjectRecord } from "./transformers/types";
 import { getProjectId, isRecord } from "./transformers/utils";
+
+export interface MigrationProjectsAdapter extends StorageAdapter<ProjectRecord> {
+	getAll(): Promise<ProjectRecord[]>;
+}
 
 export interface StorageMigrationResult {
 	migratedCount: number;
@@ -25,13 +30,15 @@ export async function runStorageMigrations({
 	migrations,
 	onProgress,
 	projectsDbName = "video-editor-projects",
+	projectsAdapter: providedProjectsAdapter,
 }: {
 	migrations: StorageMigration[];
 	onProgress?: (progress: MigrationProgress) => void;
 	projectsDbName?: string;
+	projectsAdapter?: MigrationProjectsAdapter;
 }): Promise<StorageMigrationResult> {
-	// One-time cleanup: delete the old global version database
-	if (!hasCleanedUpMetaDb) {
+	// One-time cleanup: delete the old global version database (legacy browser-only path)
+	if (!providedProjectsAdapter && !hasCleanedUpMetaDb) {
 		try {
 			await deleteDatabase({ dbName: "video-editor-meta" });
 		} catch {
@@ -40,7 +47,13 @@ export async function runStorageMigrations({
 		hasCleanedUpMetaDb = true;
 	}
 
-	const projectsAdapter = new IndexedDBAdapter<ProjectRecord>({ dbName: projectsDbName, storeName: "projects", version: 1 });
+	const projectsAdapter =
+		providedProjectsAdapter ??
+		new IndexedDBAdapter<ProjectRecord>({
+			dbName: projectsDbName,
+			storeName: "projects",
+			version: 1,
+		});
 
 	const projects = await projectsAdapter.getAll();
 

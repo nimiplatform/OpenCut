@@ -1,4 +1,5 @@
 import { formatNumberForDisplay } from "@/utils/math";
+import { isNimiStorageQuotaError } from "./nimi-adapter";
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
@@ -132,6 +133,10 @@ export function isStorageQuotaExceededError({
 	error: unknown;
 }): boolean {
 	if (error instanceof StorageQuotaExceededError) {
+		return true;
+	}
+
+	if (isNimiStorageQuotaError(error)) {
 		return true;
 	}
 

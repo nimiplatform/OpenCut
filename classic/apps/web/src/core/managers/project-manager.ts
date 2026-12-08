@@ -20,8 +20,6 @@ import { buildScene } from "@/services/renderer/scene-builder";
 import { CanvasRenderer } from "@/services/renderer/canvas-renderer";
 import {
 	CURRENT_PROJECT_VERSION,
-	migrations,
-	runStorageMigrations,
 	type MigrationProgress,
 } from "@/services/storage/migrations";
 import { loadFonts } from "@/fonts/google-fonts";
@@ -67,9 +65,7 @@ export class ProjectManager {
 		}
 
 		this.storageMigrationPromise = (async () => {
-			await runStorageMigrations({
-				migrations,
-				projectsDbName: storageService.getProjectsDbName(),
+			await storageService.ensureMigrations({
 				onProgress: (progress: MigrationProgress) => {
 					this.migrationState = progress;
 					this.notify();

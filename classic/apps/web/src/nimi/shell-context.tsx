@@ -20,7 +20,6 @@ export interface NimiShellState {
   readonly shell: NimiShellElement | null;
   readonly scope: NimiAppScope | null;
   readonly snapshot: NimiAppSessionSnapshot;
-  readonly accountId: string | null;
   readonly viewKey: string;
   readonly openModelDrawer: (slotId?: string) => void;
 }
@@ -29,12 +28,29 @@ const NimiShellContext = createContext<NimiShellState>({
   shell: null,
   scope: null,
   snapshot: EMPTY_SNAPSHOT,
-  accountId: null,
   viewKey: 'pending',
   openModelDrawer: () => {},
 });
 
-export function NimiShellProvider({ children }: { children: ReactNode }) {
+export function NimiShellProvider({
+  children,
+  value,
+}: {
+  children: ReactNode;
+  value?: NimiShellState;
+}) {
+  if (value) {
+    return (
+      <NimiShellContext.Provider value={value}>
+        {children}
+      </NimiShellContext.Provider>
+    );
+  }
+
+  return <LiveNimiShellProvider>{children}</LiveNimiShellProvider>;
+}
+
+function LiveNimiShellProvider({ children }: { children: ReactNode }) {
   const [shell, setShell] = useState<NimiShellElement | null>(() => getNimiShell());
   const [snapshot, setSnapshot] = useState<NimiAppSessionSnapshot>(
     () => getNimiShell()?.snapshot ?? EMPTY_SNAPSHOT,
@@ -57,11 +73,23 @@ export function NimiShellProvider({ children }: { children: ReactNode }) {
         setScope(el.scope);
         setSnapshot(el.snapshot);
       };
+      const onRevoked = () => {
+        setScope(null);
+        setSnapshot(el.snapshot);
+      };
+      const onDisconnected = () => {
+        setScope(el.scope);
+        setSnapshot(el.snapshot);
+      };
       el.addEventListener('nimi:state-change', onStateChange);
       el.addEventListener('nimi:scope-change', onScopeChange);
+      el.addEventListener('nimi:revoked', onRevoked);
+      el.addEventListener('nimi:disconnected', onDisconnected);
       detach = () => {
         el.removeEventListener('nimi:state-change', onStateChange);
         el.removeEventListener('nimi:scope-change', onScopeChange);
+        el.removeEventListener('nimi:revoked', onRevoked);
+        el.removeEventListener('nimi:disconnected', onDisconnected);
       };
     };
 
@@ -82,9 +110,20 @@ export function NimiShellProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const accountId = snapshot.identity.status === 'signed-in'
-    ? snapshot.identity.user?.accountId ?? snapshot.identity.viewKey ?? null
-    : null;
+  useEffect(() => {
+    if (!scope) return;
+    if (scope.signal.aborted) {
+      setScope(null);
+      return;
+    }
+    const onAbort = () => {
+      setScope((current) => (current === scope ? null : current));
+    };
+    scope.signal.addEventListener('abort', onAbort, { once: true });
+    return () => {
+      scope.signal.removeEventListener('abort', onAbort);
+    };
+  }, [scope]);
 
   const viewKey = snapshot.webView?.viewKey
     ?? (snapshot.identity.status === 'signed-in' ? snapshot.identity.viewKey : scope?.viewKey)
@@ -95,7 +134,7 @@ export function NimiShellProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <NimiShellContext.Provider value={{ shell, scope, snapshot, accountId, viewKey, openModelDrawer }}>
+    <NimiShellContext.Provider value={{ shell, scope, snapshot, viewKey, openModelDrawer }}>
       {children}
     </NimiShellContext.Provider>
   );

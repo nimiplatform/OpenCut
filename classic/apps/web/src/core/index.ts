@@ -68,6 +68,10 @@ export class EditorCore {
 		this.save.start();
 	}
 
+	static peekInstance(): EditorCore | null {
+		return EditorCore.instance;
+	}
+
 	static getInstance(): EditorCore {
 		if (!EditorCore.instance) {
 			EditorCore.instance = new EditorCore();

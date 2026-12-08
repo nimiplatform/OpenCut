@@ -1,18 +1,21 @@
+import type { NimiAppScope } from "@nimiplatform/app-shell";
 import type { TProject, TProjectMetadata } from "@/project/types";
 import { getProjectDurationFromScenes } from "@/timeline/scenes";
 import type { MediaAsset } from "@/media/types";
-import { IndexedDBAdapter } from "./indexeddb-adapter";
-import { OPFSAdapter } from "./opfs-adapter";
+import {
+	NimiStorageAbortedError,
+	NimiStorageJsonAdapter,
+	NimiStorageMediaAdapter,
+	NimiStorageUnavailableError,
+	encodeNimiStorageSegment,
+} from "./nimi-adapter";
 import {
 	type StorageCapacityCheckResult,
 	StorageQuotaExceededError,
-	evaluateStorageCapacity,
 	isStorageQuotaExceededError,
-	readStorageQuotaStatus,
 } from "./quota";
 import type {
 	MediaAssetData,
-	StorageConfig,
 	SerializedProject,
 	SerializedScene,
 } from "./types";
@@ -20,9 +23,13 @@ import type { SavedSoundsData, SavedSound, SoundEffect } from "@/sounds/types";
 import {
 	migrations,
 	runStorageMigrations,
+	type MigrationProgress,
+	type MigrationProjectsAdapter,
 } from "@/services/storage/migrations";
 import type { Bookmark, SceneTracks, TScene } from "@/timeline";
 import { roundMediaTime } from "@/wasm";
+
+const NIMI_MAX_ASSET_BYTES = 8 * 1024 * 1024 * 1024;
 
 function normalizeBookmarks({ raw }: { raw: unknown }): Bookmark[] {
 	if (!Array.isArray(raw)) return [];
@@ -51,145 +58,156 @@ function normalizeBookmarks({ raw }: { raw: unknown }): Bookmark[] {
 		.filter((b): b is Bookmark => b !== null);
 }
 
-const BASE_STORAGE_CONFIG: StorageConfig = {
-	projectsDb: "video-editor-projects",
-	mediaDb: "video-editor-media",
-	savedSoundsDb: "video-editor-saved-sounds",
-	version: 1,
-};
-
-function shortScopeHash(value: string): string {
-	let hash = 0x811c9dc5;
-	for (let index = 0; index < value.length; index += 1) {
-		hash ^= value.charCodeAt(index);
-		hash = Math.imul(hash, 0x01000193);
-	}
-	return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
-export function sanitizeStorageAccountScope(
-	accountId: string | null | undefined,
-): string | null {
-	const trimmed = typeof accountId === "string" ? accountId.trim() : "";
-	if (!trimmed) return null;
-	let encoded = "";
-	for (const char of trimmed) {
-		if (/^[A-Za-z0-9_-]$/.test(char)) {
-			encoded += char;
-		} else {
-			const bytes = new TextEncoder().encode(char);
-			for (const byte of bytes) {
-				encoded += `_${byte.toString(16).padStart(2, "0")}`;
-			}
-		}
-	}
-	if (!encoded) return null;
-	if (encoded.length > 80) {
-		return `acct-${encoded.slice(0, 71)}-${shortScopeHash(trimmed)}`;
-	}
-	return `acct-${encoded}`;
+interface ActiveScopeBinding {
+	readonly scope: NimiAppScope;
+	readonly generation: number;
+	readonly projectsAdapter: NimiStorageJsonAdapter<SerializedProject>;
+	readonly savedSoundsAdapter: NimiStorageJsonAdapter<SavedSoundsData>;
+	readonly isCurrent: () => boolean;
+	readonly assertCurrent: () => void;
 }
 
 class StorageService {
-	private projectsAdapter: IndexedDBAdapter<SerializedProject>;
-	private savedSoundsAdapter: IndexedDBAdapter<SavedSoundsData>;
-	private config: StorageConfig;
-	private accountScope: string | null = null;
+	private nimiScope: NimiAppScope | null = null;
+	private scopeGeneration = 0;
+	private projectsAdapter: NimiStorageJsonAdapter<SerializedProject> | null =
+		null;
+	private savedSoundsAdapter: NimiStorageJsonAdapter<SavedSoundsData> | null =
+		null;
+	private mediaAdapters = new Map<
+		string,
+		{
+			mediaMetadataAdapter: NimiStorageJsonAdapter<MediaAssetData>;
+			mediaAssetsAdapter: NimiStorageMediaAdapter;
+		}
+	>();
 	private migrationsPromise: Promise<void> | null = null;
 
-	constructor() {
-		this.config = this.buildConfig(null);
-		this.projectsAdapter = new IndexedDBAdapter<SerializedProject>({
-			dbName: this.config.projectsDb,
-			storeName: "projects",
-			version: this.config.version,
-		});
-
-		this.savedSoundsAdapter = new IndexedDBAdapter<SavedSoundsData>({
-			dbName: this.config.savedSoundsDb,
-			storeName: "saved-sounds",
-			version: this.config.version,
-		});
-	}
-
-	private buildConfig(scope: string | null): StorageConfig {
-		if (!scope) {
-			return { ...BASE_STORAGE_CONFIG };
+	setNimiScope(scope: NimiAppScope | null): void {
+		if (scope === this.nimiScope) {
+			return;
 		}
-		return {
-			projectsDb: `${BASE_STORAGE_CONFIG.projectsDb}-${scope}`,
-			mediaDb: `${BASE_STORAGE_CONFIG.mediaDb}-${scope}`,
-			savedSoundsDb: `${BASE_STORAGE_CONFIG.savedSoundsDb}-${scope}`,
-			version: BASE_STORAGE_CONFIG.version,
-		};
-	}
-
-	setAccountScope(accountId: string | null | undefined): string | null {
-		const nextScope = sanitizeStorageAccountScope(accountId);
-		if (nextScope === this.accountScope) {
-			return this.accountScope;
-		}
-		this.accountScope = nextScope;
-		this.config = this.buildConfig(nextScope);
-		this.projectsAdapter = new IndexedDBAdapter<SerializedProject>({
-			dbName: this.config.projectsDb,
-			storeName: "projects",
-			version: this.config.version,
-		});
-		this.savedSoundsAdapter = new IndexedDBAdapter<SavedSoundsData>({
-			dbName: this.config.savedSoundsDb,
-			storeName: "saved-sounds",
-			version: this.config.version,
-		});
+		this.scopeGeneration += 1;
+		this.nimiScope = scope;
 		this.migrationsPromise = null;
-		return this.accountScope;
-	}
+		this.mediaAdapters.clear();
 
-	getAccountScope(): string | null {
-		return this.accountScope;
-	}
-
-	getProjectsDbName(): string {
-		return this.config.projectsDb;
-	}
-
-	getProjectMediaStorageNames({ projectId }: { projectId: string }): {
-		mediaDbName: string;
-		opfsDirectoryName: string;
-	} {
-		return {
-			mediaDbName: `${this.config.mediaDb}-${projectId}`,
-			opfsDirectoryName: this.accountScope
-				? `media-files-${this.accountScope}-${projectId}`
-				: `media-files-${projectId}`,
-		};
-	}
-
-	private async ensureMigrations(): Promise<void> {
-		if (this.migrationsPromise) {
-			await this.migrationsPromise;
+		if (!scope) {
+			this.projectsAdapter = null;
+			this.savedSoundsAdapter = null;
 			return;
 		}
 
-		this.migrationsPromise = runStorageMigrations({
-			migrations,
-			projectsDbName: this.config.projectsDb,
-		}).then(() => undefined);
-		await this.migrationsPromise;
+		const generation = this.scopeGeneration;
+		const isCurrent = () =>
+			this.scopeGeneration === generation &&
+			this.nimiScope === scope &&
+			!scope.signal.aborted;
+
+		this.projectsAdapter = new NimiStorageJsonAdapter<SerializedProject>({
+			scope,
+			namespace: "opencut/projects",
+			isCurrent,
+		});
+		this.savedSoundsAdapter = new NimiStorageJsonAdapter<SavedSoundsData>({
+			scope,
+			namespace: "opencut/saved-sounds",
+			isCurrent,
+		});
 	}
 
-	private getProjectMediaAdapters({ projectId }: { projectId: string }) {
-		const { mediaDbName, opfsDirectoryName } =
-			this.getProjectMediaStorageNames({ projectId });
-		const mediaMetadataAdapter = new IndexedDBAdapter<MediaAssetData>({
-			dbName: mediaDbName,
-			storeName: "media-metadata",
-			version: this.config.version,
-		});
+	getNimiScope(): NimiAppScope | null {
+		return this.nimiScope;
+	}
 
-		const mediaAssetsAdapter = new OPFSAdapter(opfsDirectoryName);
+	hasActiveScope(): boolean {
+		return this.nimiScope !== null && !this.nimiScope.signal.aborted;
+	}
 
-		return { mediaMetadataAdapter, mediaAssetsAdapter };
+	private requireScopeBinding(): ActiveScopeBinding {
+		const scope = this.nimiScope;
+		if (!scope || !this.projectsAdapter || !this.savedSoundsAdapter) {
+			throw new NimiStorageUnavailableError();
+		}
+		if (scope.signal.aborted) {
+			throw new NimiStorageAbortedError();
+		}
+		const generation = this.scopeGeneration;
+		const isCurrent = () =>
+			this.scopeGeneration === generation &&
+			this.nimiScope === scope &&
+			!scope.signal.aborted;
+		return {
+			scope,
+			generation,
+			projectsAdapter: this.projectsAdapter,
+			savedSoundsAdapter: this.savedSoundsAdapter,
+			isCurrent,
+			assertCurrent: () => {
+				if (!isCurrent()) {
+					throw new NimiStorageAbortedError();
+				}
+			},
+		};
+	}
+
+	async ensureMigrations({
+		onProgress,
+	}: {
+		onProgress?: (progress: MigrationProgress) => void;
+	} = {}): Promise<void> {
+		const binding = this.requireScopeBinding();
+		if (this.migrationsPromise) {
+			await this.migrationsPromise;
+			binding.assertCurrent();
+			return;
+		}
+
+		const run = runStorageMigrations({
+			migrations,
+			projectsAdapter:
+				binding.projectsAdapter as unknown as MigrationProjectsAdapter,
+			onProgress,
+		})
+			.then(() => undefined)
+			.catch((error) => {
+				if (this.scopeGeneration === binding.generation) {
+					this.migrationsPromise = null;
+				}
+				throw error;
+			});
+
+		this.migrationsPromise = run;
+		await run;
+		binding.assertCurrent();
+	}
+
+	private getProjectMediaAdapters({
+		projectId,
+		binding,
+	}: {
+		projectId: string;
+		binding: ActiveScopeBinding;
+	}) {
+		const existing = this.mediaAdapters.get(projectId);
+		if (existing) {
+			return existing;
+		}
+		const encodedProjectId = encodeNimiStorageSegment(projectId);
+		const created = {
+			mediaMetadataAdapter: new NimiStorageJsonAdapter<MediaAssetData>({
+				scope: binding.scope,
+				namespace: `opencut/media-meta/${encodedProjectId}`,
+				isCurrent: binding.isCurrent,
+			}),
+			mediaAssetsAdapter: new NimiStorageMediaAdapter({
+				scope: binding.scope,
+				projectId,
+				isCurrent: binding.isCurrent,
+			}),
+		};
+		this.mediaAdapters.set(projectId, created);
+		return created;
 	}
 
 	async canStoreFile({
@@ -197,11 +215,19 @@ class StorageService {
 	}: {
 		size: number;
 	}): Promise<StorageCapacityCheckResult> {
-		const quotaStatus = await readStorageQuotaStatus();
-		return evaluateStorageCapacity({
-			requiredBytes: size,
-			quotaStatus,
-		});
+		this.requireScopeBinding();
+		if (size > NIMI_MAX_ASSET_BYTES) {
+			return {
+				canStore: false,
+				reason: "insufficient-space",
+				availableBytes: NIMI_MAX_ASSET_BYTES,
+			};
+		}
+		return {
+			canStore: true,
+			reason: "estimate-unavailable",
+			availableBytes: null,
+		};
 	}
 
 	isQuotaExceededError({ error }: { error: unknown }): boolean {
@@ -222,6 +248,7 @@ class StorageService {
 	}
 
 	async saveProject({ project }: { project: TProject }): Promise<void> {
+		const binding = this.requireScopeBinding();
 		const duration =
 			project.metadata.duration ??
 			getProjectDurationFromScenes({ scenes: project.scenes });
@@ -251,10 +278,11 @@ class StorageService {
 			timelineViewState: project.timelineViewState,
 		};
 
-		await this.projectsAdapter.set({
+		await binding.projectsAdapter.set({
 			key: project.metadata.id,
 			value: serializedProject,
 		});
+		binding.assertCurrent();
 	}
 
 	async loadProject({
@@ -262,8 +290,11 @@ class StorageService {
 	}: {
 		id: string;
 	}): Promise<{ project: TProject } | null> {
+		const binding = this.requireScopeBinding();
 		await this.ensureMigrations();
-		const serializedProject = await this.projectsAdapter.get(id);
+		binding.assertCurrent();
+		const serializedProject = await binding.projectsAdapter.get(id);
+		binding.assertCurrent();
 
 		if (!serializedProject) return null;
 
@@ -315,11 +346,15 @@ class StorageService {
 	}
 
 	async loadAllProjects(): Promise<TProject[]> {
-		const projectIds = await this.projectsAdapter.list();
+		const binding = this.requireScopeBinding();
+		const projectIds = await binding.projectsAdapter.list();
+		binding.assertCurrent();
 		const projects: TProject[] = [];
 
 		for (const id of projectIds) {
+			binding.assertCurrent();
 			const result = await this.loadProject({ id });
+			binding.assertCurrent();
 			if (result?.project) {
 				projects.push(result.project);
 			}
@@ -331,8 +366,11 @@ class StorageService {
 	}
 
 	async loadAllProjectsMetadata(): Promise<TProjectMetadata[]> {
+		const binding = this.requireScopeBinding();
 		await this.ensureMigrations();
-		const serializedProjects = await this.projectsAdapter.getAll();
+		binding.assertCurrent();
+		const serializedProjects = await binding.projectsAdapter.getAll();
+		binding.assertCurrent();
 
 		const metadata: TProjectMetadata[] = [];
 		for (const serializedProject of serializedProjects) {
@@ -371,7 +409,9 @@ class StorageService {
 	}
 
 	async deleteProject({ id }: { id: string }): Promise<void> {
-		await this.projectsAdapter.remove(id);
+		const binding = this.requireScopeBinding();
+		await binding.projectsAdapter.remove(id);
+		binding.assertCurrent();
 	}
 
 	async saveMediaAsset({
@@ -381,8 +421,9 @@ class StorageService {
 		projectId: string;
 		mediaAsset: MediaAsset;
 	}): Promise<void> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
-			this.getProjectMediaAdapters({ projectId });
+			this.getProjectMediaAdapters({ projectId, binding });
 
 		const metadata: MediaAssetData = {
 			id: mediaAsset.id,
@@ -402,15 +443,19 @@ class StorageService {
 				key: mediaAsset.id,
 				value: mediaAsset.file,
 			});
+			binding.assertCurrent();
 			await mediaMetadataAdapter.set({
 				key: mediaAsset.id,
 				value: metadata,
 			});
+			binding.assertCurrent();
 		} catch (error) {
-			try {
-				await mediaAssetsAdapter.remove(mediaAsset.id);
-			} catch {
-				// Ignore cleanup failures so the original storage error is preserved.
+			if (binding.isCurrent()) {
+				try {
+					await mediaAssetsAdapter.remove(mediaAsset.id);
+				} catch {
+					// Ignore cleanup failures so the original storage error is preserved.
+				}
 			}
 
 			if (this.isQuotaExceededError({ error })) {
@@ -430,27 +475,36 @@ class StorageService {
 		projectId: string;
 		id: string;
 	}): Promise<MediaAsset | null> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
-			this.getProjectMediaAdapters({ projectId });
+			this.getProjectMediaAdapters({ projectId, binding });
 
-		const [file, metadata] = await Promise.all([
+		const [rawFile, metadata] = await Promise.all([
 			mediaAssetsAdapter.get(id),
 			mediaMetadataAdapter.get(id),
 		]);
+		binding.assertCurrent();
 
-		if (!file || !metadata) return null;
+		if (!rawFile || !metadata) return null;
+
+		const file = new File([rawFile], metadata.name || rawFile.name, {
+			type: rawFile.type,
+			lastModified: metadata.lastModified,
+		});
 
 		let url: string;
 		if (metadata.type === "image" && (!file.type || file.type === "")) {
 			try {
 				const text = await file.text();
+				binding.assertCurrent();
 				if (text.trim().startsWith("<svg")) {
 					const svgBlob = new Blob([text], { type: "image/svg+xml" });
 					url = URL.createObjectURL(svgBlob);
 				} else {
 					url = URL.createObjectURL(file);
 				}
-			} catch {
+			} catch (error) {
+				if (error instanceof NimiStorageAbortedError) throw error;
 				url = URL.createObjectURL(file);
 			}
 		} else {
@@ -476,15 +530,20 @@ class StorageService {
 	}: {
 		projectId: string;
 	}): Promise<MediaAsset[]> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter } = this.getProjectMediaAdapters({
 			projectId,
+			binding,
 		});
 
 		const mediaIds = await mediaMetadataAdapter.list();
+		binding.assertCurrent();
 		const mediaItems: MediaAsset[] = [];
 
 		for (const id of mediaIds) {
+			binding.assertCurrent();
 			const item = await this.loadMediaAsset({ projectId, id });
+			binding.assertCurrent();
 			if (item) {
 				mediaItems.push(item);
 			}
@@ -500,13 +559,15 @@ class StorageService {
 		projectId: string;
 		id: string;
 	}): Promise<void> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
-			this.getProjectMediaAdapters({ projectId });
+			this.getProjectMediaAdapters({ projectId, binding });
 
 		await Promise.all([
 			mediaAssetsAdapter.remove(id),
 			mediaMetadataAdapter.remove(id),
 		]);
+		binding.assertCurrent();
 	}
 
 	async deleteProjectMedia({
@@ -514,18 +575,22 @@ class StorageService {
 	}: {
 		projectId: string;
 	}): Promise<void> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
-			this.getProjectMediaAdapters({ projectId });
+			this.getProjectMediaAdapters({ projectId, binding });
 
 		await Promise.all([
 			mediaMetadataAdapter.clear(),
 			mediaAssetsAdapter.clear(),
 		]);
+		binding.assertCurrent();
+		this.mediaAdapters.delete(projectId);
 	}
 
 	async clearAllData(): Promise<void> {
-		await this.projectsAdapter.clear();
-		// project-specific media and timelines cleaned up when projects are deleted
+		const binding = this.requireScopeBinding();
+		await binding.projectsAdapter.clear();
+		binding.assertCurrent();
 	}
 
 	async getStorageInfo(): Promise<{
@@ -533,7 +598,9 @@ class StorageService {
 		isOPFSSupported: boolean;
 		isIndexedDBSupported: boolean;
 	}> {
-		const projectIds = await this.projectsAdapter.list();
+		const binding = this.requireScopeBinding();
+		const projectIds = await binding.projectsAdapter.list();
+		binding.assertCurrent();
 
 		return {
 			projects: projectIds.length,
@@ -545,11 +612,14 @@ class StorageService {
 	async getProjectStorageInfo({ projectId }: { projectId: string }): Promise<{
 		mediaItems: number;
 	}> {
+		const binding = this.requireScopeBinding();
 		const { mediaMetadataAdapter } = this.getProjectMediaAdapters({
 			projectId,
+			binding,
 		});
 
 		const mediaIds = await mediaMetadataAdapter.list();
+		binding.assertCurrent();
 
 		return {
 			mediaItems: mediaIds.length,
@@ -557,8 +627,11 @@ class StorageService {
 	}
 
 	async loadSavedSounds(): Promise<SavedSoundsData> {
+		const binding = this.requireScopeBinding();
 		try {
-			const savedSoundsData = await this.savedSoundsAdapter.get("user-sounds");
+			const savedSoundsData =
+				await binding.savedSoundsAdapter.get("user-sounds");
+			binding.assertCurrent();
 			return (
 				savedSoundsData || {
 					sounds: [],
@@ -566,6 +639,12 @@ class StorageService {
 				}
 			);
 		} catch (error) {
+			if (
+				error instanceof NimiStorageAbortedError ||
+				error instanceof NimiStorageUnavailableError
+			) {
+				throw error;
+			}
 			console.error("Failed to load saved sounds:", error);
 			return { sounds: [], lastModified: new Date().toISOString() };
 		}
@@ -576,8 +655,10 @@ class StorageService {
 	}: {
 		soundEffect: SoundEffect;
 	}): Promise<void> {
+		const binding = this.requireScopeBinding();
 		try {
 			const currentData = await this.loadSavedSounds();
+			binding.assertCurrent();
 
 			if (currentData.sounds.some((sound) => sound.id === soundEffect.id)) {
 				return; // Already saved
@@ -600,10 +681,11 @@ class StorageService {
 				lastModified: new Date().toISOString(),
 			};
 
-			await this.savedSoundsAdapter.set({
+			await binding.savedSoundsAdapter.set({
 				key: "user-sounds",
 				value: updatedData,
 			});
+			binding.assertCurrent();
 		} catch (error) {
 			console.error("Failed to save sound effect:", error);
 			throw error;
@@ -611,18 +693,21 @@ class StorageService {
 	}
 
 	async removeSavedSound({ soundId }: { soundId: number }): Promise<void> {
+		const binding = this.requireScopeBinding();
 		try {
 			const currentData = await this.loadSavedSounds();
+			binding.assertCurrent();
 
 			const updatedData: SavedSoundsData = {
 				sounds: currentData.sounds.filter((sound) => sound.id !== soundId),
 				lastModified: new Date().toISOString(),
 			};
 
-			await this.savedSoundsAdapter.set({
+			await binding.savedSoundsAdapter.set({
 				key: "user-sounds",
 				value: updatedData,
 			});
+			binding.assertCurrent();
 		} catch (error) {
 			console.error("Failed to remove saved sound:", error);
 			throw error;
@@ -630,18 +715,28 @@ class StorageService {
 	}
 
 	async isSoundSaved({ soundId }: { soundId: number }): Promise<boolean> {
+		const binding = this.requireScopeBinding();
 		try {
 			const currentData = await this.loadSavedSounds();
+			binding.assertCurrent();
 			return currentData.sounds.some((sound) => sound.id === soundId);
 		} catch (error) {
+			if (
+				error instanceof NimiStorageAbortedError ||
+				error instanceof NimiStorageUnavailableError
+			) {
+				throw error;
+			}
 			console.error("Failed to check if sound is saved:", error);
 			return false;
 		}
 	}
 
 	async clearSavedSounds(): Promise<void> {
+		const binding = this.requireScopeBinding();
 		try {
-			await this.savedSoundsAdapter.remove("user-sounds");
+			await binding.savedSoundsAdapter.remove("user-sounds");
+			binding.assertCurrent();
 		} catch (error) {
 			console.error("Failed to clear saved sounds:", error);
 			throw error;
@@ -649,17 +744,23 @@ class StorageService {
 	}
 
 	isOPFSSupported(): boolean {
-		return OPFSAdapter.isSupported();
+		return this.hasActiveScope();
 	}
 
 	isIndexedDBSupported(): boolean {
-		return "indexedDB" in window;
+		return this.hasActiveScope();
 	}
 
 	isFullySupported(): boolean {
-		return this.isIndexedDBSupported() && this.isOPFSSupported();
+		return this.hasActiveScope();
 	}
 }
 
 export const storageService = new StorageService();
-export { StorageService };
+export {
+	StorageService,
+	NimiStorageJsonAdapter,
+	NimiStorageMediaAdapter,
+	NimiStorageUnavailableError,
+	NimiStorageAbortedError,
+};
