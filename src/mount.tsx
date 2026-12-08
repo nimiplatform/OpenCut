@@ -4,6 +4,7 @@ import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 import { EditorCore } from '@/core';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { NimiShellProvider, OpenCutThemeProvider, useNimiShellState } from '@/nimi/shell-context';
 import {
   OpenCutWorkspaceGate,
@@ -51,13 +52,15 @@ function EditorWorkspace() {
     <OpenCaptionModelSettings.Provider value={openSettings}>
       <WorkspaceChrome showModelPill />
       <div className="opencut-workspace">
-        <HashRouter>
-          <Routes>
-            <Route path="/projects" element={<Projects />} />
-            <Route path="/editor/:project_id" element={<Editor />} />
-            <Route path="/" element={<Navigate replace to="/projects" />} />
-          </Routes>
-        </HashRouter>
+        <TooltipProvider>
+          <HashRouter>
+            <Routes>
+              <Route path="/projects" element={<Projects />} />
+              <Route path="/editor/:project_id" element={<Editor />} />
+              <Route path="/" element={<Navigate replace to="/projects" />} />
+            </Routes>
+          </HashRouter>
+        </TooltipProvider>
       </div>
       <Toaster richColors />
     </OpenCaptionModelSettings.Provider>

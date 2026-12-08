@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { MediaAsset } from "@/media/types";
+import { isNimiStorageNotFoundError } from "@/services/storage/nimi-adapter";
 import {
 	NimiStorageAbortedError,
 	NimiStorageUnavailableError,
@@ -13,6 +14,11 @@ import {
 describe("StorageService Nimi Runtime-mediated storage", () => {
 	const originalIndexedDB = globalThis.indexedDB;
 	const originalCreateObjectURL = URL.createObjectURL;
+
+	test("recognizes the native bridge's missing entry without hiding other failures", () => {
+		expect(isNimiStorageNotFoundError(new Error("not-found"))).toBe(true);
+		expect(isNimiStorageNotFoundError(new Error("permission-denied"))).toBe(false);
+	});
 
 	afterEach(() => {
 		globalThis.indexedDB = originalIndexedDB;
