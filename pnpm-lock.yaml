@@ -160,8 +160,8 @@ importers:
         specifier: 1.2.18
         version: 1.2.18
       node:
-        specifier: 24.22.3
-        version: 24.22.3
+        specifier: 24.24.0
+        version: 24.24.0
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -1973,8 +1973,8 @@ packages:
   node-bin-setup@1.1.4:
     resolution: {integrity: sha512-vWNHOne0ZUavArqPP5LJta50+S8R261Fr5SvGul37HbEDcowvLjwdvd0ZeSr0r2lTSrPxl6okq9QUw8BFGiAxA==}
 
-  node@24.22.3:
-    resolution: {integrity: sha512-Y78ViJ48UCbCiLND37hxGe64wwaImf604a2VDz0n73BVkHUSS8iNMs1BW5zAEwIx2IwsalgQsUGOjYCt8erWgw==}
+  node@24.24.0:
+    resolution: {integrity: sha512-LVKdfymtRl6iUroBmpcscpGYIQuhN6phbcEPG3RrdTS+kew/WwR+klkZdg6iPmthl6iltggzNz3PDrjvJt38TQ==}
     engines: {npm: '>=5.0.0'}
     hasBin: true
 
@@ -4233,7 +4233,7 @@ snapshots:
 
   node-bin-setup@1.1.4: {}
 
-  node@24.22.3:
+  node@24.24.0:
     dependencies:
       node-bin-setup: 1.1.4
 
