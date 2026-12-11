@@ -5,40 +5,20 @@ import { Toaster } from 'sonner';
 import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 import { EditorCore } from '@/core';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { NimiShellProvider, OpenCutThemeProvider, useNimiShellState } from '@/nimi/shell-context';
+import { NimiShellProvider, OpenCutThemeProvider } from '@/nimi/shell-context';
 import {
   OpenCutWorkspaceGate,
   resolveAuthorizedScope,
   syncEditorWorkspaceScope,
   teardownActiveEditorCore,
 } from '@/nimi/workspace-scope';
-import { OpenCaptionModelSettings } from '@/subtitles/model-settings';
 import Projects from '@/app/projects/page';
 import Editor from '@/app/editor/[project_id]/page';
-import iconUrl from '../assets/app-icon.png';
 import '@/app/globals.css';
 
 export { resolveAuthorizedScope, syncEditorWorkspaceScope, teardownActiveEditorCore };
 
-function WorkspaceChrome({ showModelPill }: { showModelPill: boolean }) {
-  return (
-    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
-      <span className="flex items-center gap-2 text-sm font-semibold">
-        <img src={iconUrl} width="22" height="22" alt="" />
-        OpenCut
-      </span>
-      <div className="flex items-center gap-2">
-        {showModelPill ? <nimi-model-pill slot-id="transcribe" /> : null}
-        <nimi-status-pill variant="compact" align="end" />
-      </div>
-    </div>
-  );
-}
-
 function EditorWorkspace() {
-  const { openModelDrawer } = useNimiShellState();
-  const openSettings = () => openModelDrawer('transcribe');
-
   useEffect(() => {
     const editor = EditorCore.getInstance();
     return () => {
@@ -49,8 +29,7 @@ function EditorWorkspace() {
   }, []);
 
   return (
-    <OpenCaptionModelSettings.Provider value={openSettings}>
-      <WorkspaceChrome showModelPill />
+    <>
       <div className="opencut-workspace">
         <TooltipProvider>
           <HashRouter>
@@ -63,7 +42,7 @@ function EditorWorkspace() {
         </TooltipProvider>
       </div>
       <Toaster richColors />
-    </OpenCaptionModelSettings.Provider>
+    </>
   );
 }
 
@@ -72,19 +51,12 @@ function WaitingForSession({ snapshot }: { snapshot: NimiAppSessionSnapshot }) {
     ? 'Sign in with Nimi to open your projects.'
     : snapshot.identity.status === 'unavailable'
       ? 'Nimi authentication is currently unavailable.'
-      : 'Connecting to Nimi Runtime…';
+      : 'Opening your projects…';
 
   return (
-    <>
-      <WorkspaceChrome showModelPill={false} />
-      <div
-        className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
-        role="status"
-        aria-live="polite"
-      >
-        {message}
-      </div>
-    </>
+    <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground" role="status">
+      {message}
+    </div>
   );
 }
 

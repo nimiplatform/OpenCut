@@ -7,7 +7,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
-import { useContext, useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { extractTimelineAudio } from "@/media/mediabunny";
 import { useEditor } from "@/editor/use-editor";
 import { TRANSCRIPTION_DIAGNOSTICS_SCOPE } from "@/transcription/diagnostics";
@@ -16,7 +16,6 @@ import type {
 	CaptionChunk,
 	TranscriptionLanguage,
 } from "@/transcription/types";
-import { OpenCaptionModelSettings } from "@/subtitles/model-settings";
 import { transcribeTimeline } from "@/services/transcription/service";
 import { useNimiShellState } from "@/nimi/shell-context";
 import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
@@ -89,8 +88,7 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
-	const { snapshot } = useNimiShellState();
-	const openSettings = useContext(OpenCaptionModelSettings);
+	const { snapshot, openModelDrawer } = useNimiShellState();
 	const zh = navigator.language.startsWith("zh");
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
@@ -126,7 +124,7 @@ export function Captions() {
 			});
 
 			signal.throwIfAborted();
-			dispatch({ type: "update_step", step: "Transcribing with Nimi..." });
+			dispatch({ type: "update_step", step: zh ? "正在转写…" : "Transcribing…" });
 			const captionChunks = await transcribeTimeline(scope, audioBlob, selectedLanguage, signal);
 			signal.throwIfAborted();
 			if (editor.project.getActiveOrNull()?.metadata.id !== projectId || editor.scenes.getActiveSceneOrNull()?.id !== scene.id) {
@@ -318,10 +316,14 @@ export function Captions() {
 						{isProcessing && <Spinner className="mr-1" />}
 						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
-					{openSettings ? (
-						<Button type="button" variant="text" onClick={openSettings}>{zh ? "配置字幕模型" : "Configure caption model"}</Button>
+					{snapshot.runtime.status === "connected" ? (
+						<Button type="button" variant="text" onClick={() => openModelDrawer("transcribe")}>
+							{zh ? "选择转写模型" : "Choose transcription model"}
+						</Button>
 					) : (
-						<p role="status" className="text-sm text-muted-foreground">{zh ? "连接 Nimi 后即可生成字幕。你仍可手动编辑或导入字幕。" : "Reconnect to Nimi to generate captions. You can still edit or import subtitles."}</p>
+						<p role="status" className="text-sm text-muted-foreground">
+							{zh ? "重新连接后可生成字幕。" : "Reconnect to generate captions."}
+						</p>
 					)}
 					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
 					{error && (
