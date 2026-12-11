@@ -1,9 +1,5 @@
 packages:
   - '.'
-overrides:
-  '@nimiplatform/app-tools': 'file:../../.local/nimi-packages/dev-5bda8a571/nimiplatform-app-tools-0.16.0-rc.37.tgz'
-  '@nimiplatform/sdk': 'file:../../.local/nimi-packages/dev-5bda8a571/nimiplatform-sdk-0.24.0-rc.20.tgz'
-  '@nimiplatform/app-shell': 'file:../../.local/nimi-packages/dev-5bda8a571/nimiplatform-app-shell-0.24.0-rc.32.tgz'
 onlyBuiltDependencies:
   - node
   - bun

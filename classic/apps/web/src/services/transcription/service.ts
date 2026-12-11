@@ -14,9 +14,10 @@ export async function transcribeTimeline(scope: NimiAppScope, audio: Blob, langu
   const wav = createWavBlob({ samples, sampleRate, numChannels: 1 });
   const bytes = new Uint8Array(await wav.arrayBuffer());
   signal.throwIfAborted();
-  const uploaded = await scope.client.ai.artifacts.upload({
+  const uploaded = await scope.client.ai.artifacts.uploadStream({
     mimeType: 'audio/wav',
-    bytes,
+    body: bytes,
+    signal,
   });
   signal.throwIfAborted();
   const scenarioId = crypto.randomUUID();

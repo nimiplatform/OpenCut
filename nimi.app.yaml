@@ -67,7 +67,7 @@ metadata:
             showcase_id: captions
       zh:
         tagline: 在同一条时间线上剪视频、混音、制作字幕。
-        introduction_file: NIMI_APP.zh.md
+
         highlights:
           - id: timeline
             title: 在时间线上剪辑
