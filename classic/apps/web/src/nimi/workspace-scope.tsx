@@ -40,6 +40,11 @@ export function resolveAuthorizedScope(
 	return scope;
 }
 
+function suspendEditorStorage() {
+	// Abort precedes the shell's React update. A pending write may settle in between.
+	EditorCore.peekInstance()?.save.setStorageAvailable(false);
+}
+
 export function syncEditorWorkspaceScope(
 	scope: NimiAppScope | null,
 	viewKey: string | null = scope && getScopeWorkspaceKey(scope),
@@ -49,7 +54,10 @@ export function syncEditorWorkspaceScope(
 		teardownActiveEditorCore();
 		mountedViewKey = viewKey;
 	}
-	if (storageService.getNimiScope() === scope) return;
+	const previous = storageService.getNimiScope();
+	if (previous === scope) return;
+	previous?.signal.removeEventListener("abort", suspendEditorStorage);
+	scope?.signal.addEventListener("abort", suspendEditorStorage, { once: true });
 	storageService.setNimiScope(scope);
 	EditorCore.peekInstance()?.save.setStorageAvailable(Boolean(scope));
 }

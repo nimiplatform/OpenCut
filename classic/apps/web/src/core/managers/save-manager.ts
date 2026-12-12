@@ -48,6 +48,8 @@ export class SaveManager {
 
 	setStorageAvailable(available: boolean): void {
 		this.storageAvailable = available;
+		// A write bound to the previous connection cannot confirm the current draft.
+		if (this.isSaving) this.hasPendingSave = true;
 		if (!available) this.clearTimer();
 		else if (this.hasPendingSave) this.queueSave();
 	}

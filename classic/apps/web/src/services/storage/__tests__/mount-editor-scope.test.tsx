@@ -148,6 +148,26 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		await editor.save.flush();
 		expect(editor.save.getIsDirty()).toBe(false);
 
+		let finishWrite!: () => void;
+		let started!: () => void;
+		const writing = new Promise<void>((report) => { started = report; });
+		next.writeJsonHook = () => new Promise<void>((release) => {
+			finishWrite = release;
+			started();
+		});
+		const pending = editor.save.flush();
+		await writing;
+		next.controller.abort();
+		finishWrite();
+		await pending;
+		expect(editor.save.getIsDirty()).toBe(true);
+		expect(render(null)).toContain("web-1");
+		const recovered = createMockNimiScope("connection-3");
+		expect(render(recovered.scope)).toContain("web-1");
+		await editor.save.flush();
+		expect(editor.save.getIsDirty()).toBe(false);
+		expect(recovered.jsonFiles.size).toBeGreaterThan(0);
+
 		expect(render(null, false)).toContain("waiting");
 		expect(EditorCore.peekInstance()).toBeNull();
 		expect(storageService.getNimiScope()).toBeNull();
