@@ -89,7 +89,6 @@ export function Captions() {
 	const editor = useEditor();
 
 	const { snapshot, openModelDrawer } = useNimiShellState();
-	const zh = navigator.language.startsWith("zh");
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
 	const isProcessing = processing.status === "processing";
@@ -124,7 +123,7 @@ export function Captions() {
 			});
 
 			signal.throwIfAborted();
-			dispatch({ type: "update_step", step: zh ? "正在转写…" : "Transcribing…" });
+			dispatch({ type: "update_step", step: "Transcribing…" });
 			const captionChunks = await transcribeTimeline(scope, audioBlob, selectedLanguage, signal);
 			signal.throwIfAborted();
 			if (editor.project.getActiveOrNull()?.metadata.id !== projectId || editor.scenes.getActiveSceneOrNull()?.id !== scene.id) {
@@ -146,10 +145,7 @@ export function Captions() {
 
 			dispatch({
 				type: "fail",
-				error:
-					error instanceof Error
-						? error.message
-						: "An unexpected error occurred",
+				error: error instanceof Error ? error.message : "Transcription failed.",
 			});
 		} finally {
 			request.current = null;
@@ -232,6 +228,7 @@ export function Captions() {
 	};
 
 	const error = processing.status === "idle" ? processing.error : null;
+	const needsLocalSetup = error === "ai-local-configuration-not-configured";
 	const warnings = processing.status === "idle" ? processing.warnings : [];
 
 	return (
@@ -316,19 +313,24 @@ export function Captions() {
 						{isProcessing && <Spinner className="mr-1" />}
 						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
-					{snapshot.runtime.status === "connected" ? (
-						<Button type="button" variant="text" onClick={() => openModelDrawer("transcribe")}>
-							{zh ? "选择转写模型" : "Choose transcription model"}
-						</Button>
-					) : (
+					{snapshot.runtime.status !== "connected" && (
 						<p role="status" className="text-sm text-muted-foreground">
-							{zh ? "重新连接后可生成字幕。" : "Reconnect to generate captions."}
+							Reconnect to generate captions.
 						</p>
 					)}
 					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
 					{error && (
-						<div className="bg-destructive/10 border-destructive/20 rounded-md border p-3">
-							<p className="text-destructive text-sm">{error}</p>
+						<div role="alert" className="bg-destructive/10 border-destructive/20 rounded-md border p-3">
+							<p className="text-destructive text-sm">
+								{needsLocalSetup
+									? "This local model isn’t set up. Finish setup in Nimi Home or choose another model."
+									: error}
+							</p>
+							{needsLocalSetup && (
+								<Button type="button" variant="text" onClick={() => openModelDrawer("transcribe")}>
+									Choose transcription model
+								</Button>
+							)}
 						</div>
 					)}
 					{warnings.length > 0 && (
