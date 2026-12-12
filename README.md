@@ -18,15 +18,9 @@
 
 The Nimi desktop and hosted web entries use OpenCut Classic from [OpenCut-app/opencut-classic](https://github.com/OpenCut-app/opencut-classic/tree/cf5e79e919144200294fb9fed22a222592a0aeea). Its source and MIT notice live in `classic/`. The original OpenCut rewrite at `e668010778568641babef2cc40be4703ae6916d6` remains under `apps/` and `crates/`. The Nimi edition starts at the Classic project library.
 
-Use Node 24.24.0 or later in the 24.x series and pnpm 10.34.9. Run `pnpm install --frozen-lockfile` to install the published Nimi packages. Launch with `pnpm exec nimi-app dev --shell electron` under a signed-in Nimi Home. For same-machine browser development, enable Developer Mode in Nimi Home and run `pnpm exec nimi-app dev --platform web`. Approve the project in Home on first use, open the App URL printed by the command, and sign in to connect to the local Runtime over WebRTC.
+Use Node.js 24.24.0 or later in the 24.x series and pnpm 10.34.9. Sign in to Nimi Home and enable Developer Mode. Install with `pnpm install --frozen-lockfile`, then run `pnpm dev` for the managed desktop editor or `pnpm dev:web` for the browser. Choose a transcription model through the Nimi button at the window edge or the editor’s **Captions** panel.
 
 Run `pnpm exec nimi-app test` for TypeScript, the subtitle timing regression and the upstream Classic suite. Use the lifecycle build and pack commands with `--target desktop-universal`. For hosted Web, set `NIMI_WEB_VERSION` and `NIMI_WEB_ARCHIVE` and run `pnpm run build:web:release`. Public-release preflight requires the selected versions on npm. The root [user guide](NIMI_APP.md) covers editing and storage.
-
-### Development acceptance
-
-On Windows x64, two Desktop-supervised development registrations ran the shared managed-web editor from `pnpm dev`. Each project imported a different spoken video, generated timed captions through the configured local Whisper model, exported an H.264/AAC MP4, and retained media and editable captions after quitting and resuming the same registration. The second project also exercised splitting, undo, redo, caption editing, scrolling to the last available model, and cancelling transcription without inserting a duplicate track. OpenCut passed its renderer typecheck, 193 Classic tests and the transcript timing regression.
-
-This verification used App Tools 0.16.0-rc.34, SDK 0.24.0-rc.16, Kit and the Windows companion 0.24.0-rc.28, nimi-coding 0.7.1 and Vite 8.3.8. The initial App Tools 0.16.0-rc.32 adopt preview rejected the upstream FFmpeg dependency release. [The App Tools fix](https://github.com/nimiplatform/nimi) is in Nimi commit `fc11ba2b41`; the App uses its complete local tarball. The public dependency preflight remains blocked until the selected candidates are on npm. The OpenAI and DashScope routes returned provider failure and timeout respectively during this run. Storefront packaging and the hosted Web archive were checked locally. The browser sign-in button reached Nimi's official account page; an installed-App run and a hosted browser-to-PC caption result are separate acceptance stages.
 
 ## Status
 
