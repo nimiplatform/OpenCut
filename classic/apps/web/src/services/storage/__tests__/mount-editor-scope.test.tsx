@@ -42,7 +42,6 @@ function makeShellState(
 		scope,
 		snapshot,
 		viewKey: scope?.viewKey ?? "pending",
-		openModelDrawer: () => {},
 	};
 }
 
@@ -105,6 +104,53 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		expect(disconnectedHtml).toContain("waiting");
 		expect(workspaceMounted).toBe(false);
 		expect(EditorCore.peekInstance()).toBeNull();
+	});
+
+	test("keeps a dirty Web timeline across a new connection, but retires it on withdrawal", async () => {
+		const first = createMockNimiScope("connection-1");
+		const next = createMockNimiScope("connection-2");
+		const identity = {
+			status: "signed-in" as const,
+			user: null,
+			viewKey: "identity-1",
+			signal: new AbortController().signal,
+		};
+		function render(scope: NimiAppScope | null, admitted = true) {
+			const state = makeShellState({
+				...makeSnapshot(identity, scope),
+				webView: admitted ? { viewKey: "web-1", scope } : null,
+			}, scope);
+			return renderToStaticMarkup(
+				<NimiShellProvider value={state}>
+					<OpenCutWorkspaceGate
+						renderWorkspace={(key) => <div>{key}</div>}
+						renderWaiting={() => <div>waiting</div>}
+					/>
+				</NimiShellProvider>,
+			);
+		}
+
+		expect(render(first.scope)).toContain("web-1");
+		const editor = EditorCore.getInstance();
+		await storageService.saveProject({ project: makeSampleProject("draft", "Cut") });
+		await editor.project.loadProject({ id: "draft" });
+		editor.save.markDirty();
+		first.controller.abort();
+		expect(render(null)).toContain("web-1");
+		expect(storageService.getNimiScope()).toBeNull();
+		await editor.save.flush();
+		expect(editor.save.getIsDirty()).toBe(true);
+
+		expect(render(next.scope)).toContain("web-1");
+		expect(EditorCore.peekInstance()).toBe(editor);
+		expect(editor.project.getActiveOrNull()?.metadata.id).toBe("draft");
+		expect(storageService.getNimiScope()).toBe(next.scope);
+		await editor.save.flush();
+		expect(editor.save.getIsDirty()).toBe(false);
+
+		expect(render(null, false)).toContain("waiting");
+		expect(EditorCore.peekInstance()).toBeNull();
+		expect(storageService.getNimiScope()).toBeNull();
 	});
 
 	test("null -> scopeA -> scopeB synchronously resets EditorCore BEFORE new ProjectsPage reads EditorCore.getInstance() (Desktop identity without accountId)", async () => {

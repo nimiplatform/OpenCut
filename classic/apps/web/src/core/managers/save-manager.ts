@@ -7,6 +7,7 @@ type SaveManagerOptions = {
 export class SaveManager {
 	private debounceMs: number;
 	private isPaused = false;
+	private storageAvailable = true;
 	private isSaving = false;
 	private hasPendingSave = false;
 	private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -45,6 +46,12 @@ export class SaveManager {
 		this.clearTimer();
 	}
 
+	setStorageAvailable(available: boolean): void {
+		this.storageAvailable = available;
+		if (!available) this.clearTimer();
+		else if (this.hasPendingSave) this.queueSave();
+	}
+
 	pause(): void {
 		this.isPaused = true;
 	}
@@ -72,7 +79,7 @@ export class SaveManager {
 	}
 
 	private queueSave(): void {
-		if (this.isSaving) return;
+		if (!this.storageAvailable || this.isSaving) return;
 		if (this.saveTimer) {
 			clearTimeout(this.saveTimer);
 		}
@@ -82,7 +89,7 @@ export class SaveManager {
 	}
 
 	private async saveNow(): Promise<void> {
-		if (this.isSaving) return;
+		if (!this.storageAvailable || this.isSaving) return;
 		if (!this.hasPendingSave) return;
 
 		const activeProject = this.editor.project.getActive();

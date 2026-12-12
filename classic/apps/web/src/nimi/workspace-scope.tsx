@@ -9,6 +9,7 @@ import { useNimiShellState } from "@/nimi/shell-context";
 
 const scopeWorkspaceIds = new WeakMap<NimiAppScope, number>();
 let nextScopeWorkspaceId = 1;
+let mountedViewKey: string | null = null;
 
 export function getScopeWorkspaceKey(scope: NimiAppScope): string {
 	let id = scopeWorkspaceIds.get(scope);
@@ -33,38 +34,41 @@ export function resolveAuthorizedScope(
 	snapshot: NimiAppSessionSnapshot,
 	scope: NimiAppScope | null,
 ): NimiAppScope | null {
-	if (snapshot.identity.status !== "signed-in") return null;
+	if (snapshot.identity.status !== "signed-in" || snapshot.pendingRevocation) return null;
 	if (snapshot.identity.signal.aborted) return null;
 	if (!scope || scope.signal.aborted) return null;
 	return scope;
 }
 
-export function syncEditorWorkspaceScope(nextScope: NimiAppScope | null): void {
-	const normalized =
-		nextScope && !nextScope.signal.aborted ? nextScope : null;
-	if (storageService.getNimiScope() === normalized) {
-		return;
+export function syncEditorWorkspaceScope(
+	scope: NimiAppScope | null,
+	viewKey: string | null = scope && getScopeWorkspaceKey(scope),
+): void {
+	if (viewKey !== mountedViewKey) {
+		// Dispose the previous project before the next view can read the singleton.
+		teardownActiveEditorCore();
+		mountedViewKey = viewKey;
 	}
-	// Synchronously pause playback, stop autosave, close the active project, and
-	// reset the EditorCore singleton BEFORE binding the next storage scope so a
-	// newly rendered workspace never reads the prior account's singleton.
-	teardownActiveEditorCore();
-	storageService.setNimiScope(normalized);
+	if (storageService.getNimiScope() === scope) return;
+	storageService.setNimiScope(scope);
+	EditorCore.peekInstance()?.save.setStorageAvailable(Boolean(scope));
 }
 
 export function OpenCutWorkspaceGate({
 	renderWorkspace,
 	renderWaiting,
 }: {
-	renderWorkspace: (workspaceKey: string, scope: NimiAppScope) => ReactNode;
+	renderWorkspace: (workspaceKey: string) => ReactNode;
 	renderWaiting: (snapshot: NimiAppSessionSnapshot) => ReactNode;
 }) {
 	const { snapshot, scope } = useNimiShellState();
 	const activeScope = resolveAuthorizedScope(snapshot, scope);
-	syncEditorWorkspaceScope(activeScope);
-
-	if (!activeScope) {
-		return <>{renderWaiting(snapshot)}</>;
-	}
-	return <>{renderWorkspace(getScopeWorkspaceKey(activeScope), activeScope)}</>;
+	const webKey = snapshot.identity.status === "signed-in" && !snapshot.identity.signal.aborted &&
+		!snapshot.pendingRevocation ? snapshot.webView?.viewKey : null;
+	// A retained Web view owns the timeline. A connection only owns its I/O.
+	const viewKey = activeScope
+		? webKey ?? getScopeWorkspaceKey(activeScope)
+		: webKey && webKey === mountedViewKey ? webKey : null;
+	syncEditorWorkspaceScope(activeScope, viewKey);
+	return <>{viewKey ? renderWorkspace(viewKey) : renderWaiting(snapshot)}</>;
 }

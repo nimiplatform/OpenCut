@@ -21,7 +21,6 @@ export interface NimiShellState {
   readonly scope: NimiAppScope | null;
   readonly snapshot: NimiAppSessionSnapshot;
   readonly viewKey: string;
-  readonly openModelDrawer: (slotId?: string) => void;
 }
 
 const NimiShellContext = createContext<NimiShellState>({
@@ -29,7 +28,6 @@ const NimiShellContext = createContext<NimiShellState>({
   scope: null,
   snapshot: EMPTY_SNAPSHOT,
   viewKey: 'pending',
-  openModelDrawer: () => {},
 });
 
 export function NimiShellProvider({
@@ -129,12 +127,8 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
     ?? (snapshot.identity.status === 'signed-in' ? snapshot.identity.viewKey : scope?.viewKey)
     ?? 'default';
 
-  const openModelDrawer = (slotId?: string) => {
-    (shell ?? getNimiShell())?.openModelDrawer(slotId);
-  };
-
   return (
-    <NimiShellContext.Provider value={{ shell, scope, snapshot, viewKey, openModelDrawer }}>
+    <NimiShellContext.Provider value={{ shell, scope, snapshot, viewKey }}>
       {children}
     </NimiShellContext.Provider>
   );
@@ -173,6 +167,7 @@ export function OpenCutThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', scheme === 'dark');
     document.documentElement.style.colorScheme = scheme;
+    document.documentElement.dataset.nimiScheme = scheme;
   }, [scheme]);
 
   return (

@@ -46,14 +46,15 @@ const DIAGNOSTIC_BUTTON_VARIANT: Record<
 };
 
 type ProcessingState =
-	| { status: "idle"; error: string | null; warnings: string[] }
+	| { status: "idle"; error: string | null; warnings: string[]; modelIssue?: boolean }
 	| { status: "processing"; step: string };
 
 type ProcessingAction =
 	| { type: "start"; step: string }
 	| { type: "update_step"; step: string }
 	| { type: "succeed"; warnings: string[] }
-	| { type: "fail"; error: string };
+	| { type: "model_changed" }
+	| { type: "fail"; error: string; modelIssue?: boolean };
 
 const IDLE_STATE: ProcessingState = {
 	status: "idle",
@@ -74,8 +75,10 @@ function processingReducer(
 			return { status: "processing", step: action.step };
 		case "succeed":
 			return { status: "idle", error: null, warnings: action.warnings };
+		case "model_changed":
+			return state.status === "idle" && state.modelIssue ? IDLE_STATE : state;
 		case "fail":
-			return { status: "idle", error: action.error, warnings: [] };
+			return { status: "idle", error: action.error, warnings: [], modelIssue: action.modelIssue };
 	}
 }
 /* eslint-enable opencut/prefer-object-params */
@@ -88,7 +91,16 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
-	const { snapshot, openModelDrawer } = useNimiShellState();
+	const { snapshot, shell } = useNimiShellState();
+	const needsModel = processing.status === "idle" && processing.modelIssue;
+	useEffect(() => {
+		if (!needsModel || !shell) return;
+		const onSlotChange = ({ detail }: CustomEvent<{ slotId: string }>) => {
+			if (detail.slotId === "transcribe") dispatch({ type: "model_changed" });
+		};
+		shell.addEventListener("nimi:slot-change", onSlotChange);
+		return () => shell.removeEventListener("nimi:slot-change", onSlotChange);
+	}, [shell, needsModel]);
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
 	const isProcessing = processing.status === "processing";
@@ -143,9 +155,15 @@ export function Captions() {
 				return;
 			}
 
+			const reason = error && typeof error === "object" && "reasonCode" in error
+				? error.reasonCode : error instanceof Error ? error.message : "";
+			const modelIssue = typeof reason === "string" && /^ai[-_](config|local[-_]configuration|model)[-_]/i.test(reason);
 			dispatch({
 				type: "fail",
-				error: error instanceof Error ? error.message : "Transcription failed.",
+				modelIssue,
+				error: modelIssue
+					? "Choose an available transcription model, then generate captions again."
+					: error instanceof Error ? error.message : "Transcription failed.",
 			});
 		} finally {
 			request.current = null;
@@ -228,7 +246,6 @@ export function Captions() {
 	};
 
 	const error = processing.status === "idle" ? processing.error : null;
-	const needsLocalSetup = error === "ai-local-configuration-not-configured";
 	const warnings = processing.status === "idle" ? processing.warnings : [];
 
 	return (
@@ -322,12 +339,10 @@ export function Captions() {
 					{error && (
 						<div role="alert" className="bg-destructive/10 border-destructive/20 rounded-md border p-3">
 							<p className="text-destructive text-sm">
-								{needsLocalSetup
-									? "This local model isn’t set up. Finish setup in Nimi Home or choose another model."
-									: error}
+								{error}
 							</p>
-							{needsLocalSetup && (
-								<Button type="button" variant="text" onClick={() => openModelDrawer("transcribe")}>
+							{needsModel && shell && (
+								<Button type="button" variant="text" onClick={() => shell.openCenter({ section: "models", slotId: "transcribe" })}>
 									Choose transcription model
 								</Button>
 							)}
