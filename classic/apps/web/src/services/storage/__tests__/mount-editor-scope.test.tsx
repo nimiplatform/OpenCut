@@ -7,6 +7,7 @@ import type {
 import { EditorCore } from "@/core";
 import { NimiShellProvider, type NimiShellState } from "@/nimi/shell-context";
 import {
+	GUEST_WORKSPACE_KEY,
 	OpenCutWorkspaceGate,
 	syncEditorWorkspaceScope,
 	teardownActiveEditorCore,
@@ -46,42 +47,62 @@ function makeShellState(
 }
 
 describe("OpenCut workspace scope transitions & EditorCore singleton isolation", () => {
-	afterEach(() => {
+	afterEach(async () => {
+		if (storageService.isGuestMode()) {
+			await storageService.clearAllData();
+		}
 		syncEditorWorkspaceScope(null);
 	});
 
-	test("does not mount workspace or instantiate EditorCore while checking, signed-out, or missing scope", () => {
+	test("does not mount workspace or instantiate EditorCore while checking, revoked, missing scope, or signed-out when guest is disabled", () => {
 		let workspaceMounted = false;
 
-		const renderGate = (state: NimiShellState) =>
+		const renderGate = (state: NimiShellState, allowGuest = false) =>
 			renderToStaticMarkup(
 				<NimiShellProvider value={state}>
 					<OpenCutWorkspaceGate
+						allowGuest={allowGuest}
 						renderWorkspace={() => {
 							workspaceMounted = true;
 							EditorCore.getInstance();
 							return <div>workspace</div>;
 						}}
-						renderWaiting={(snapshot) => (
-							<div data-waiting={snapshot.identity.status}>waiting</div>
+						renderWaiting={(snapshot, { revoked }) => (
+							<div data-waiting={snapshot.identity.status} data-revoked={String(revoked)}>
+								waiting
+							</div>
 						)}
 					/>
 				</NimiShellProvider>,
 			);
 
-		// checking
+		// checking (never flashes guest even when allowGuest=true)
 		const checkingHtml = renderGate(
 			makeShellState(makeSnapshot({ status: "checking" }, null), null),
+			true,
 		);
 		expect(checkingHtml).toContain("data-waiting=\"checking\"");
 		expect(workspaceMounted).toBe(false);
 		expect(EditorCore.peekInstance()).toBeNull();
 
-		// signed-out
+		// signed-out with allowGuest=false
 		const signedOutHtml = renderGate(
 			makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+			false,
 		);
 		expect(signedOutHtml).toContain("data-waiting=\"signed-out\"");
+		expect(workspaceMounted).toBe(false);
+		expect(EditorCore.peekInstance()).toBeNull();
+
+		// revoked even with allowGuest=true must remain locked!
+		const revokedHtml = renderGate(
+			{
+				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+				revoked: true,
+			},
+			true,
+		);
+		expect(revokedHtml).toContain("data-revoked=\"true\"");
 		expect(workspaceMounted).toBe(false);
 		expect(EditorCore.peekInstance()).toBeNull();
 
@@ -100,10 +121,168 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				),
 				null,
 			),
+			true,
 		);
 		expect(disconnectedHtml).toContain("waiting");
 		expect(workspaceMounted).toBe(false);
 		expect(EditorCore.peekInstance()).toBeNull();
+	});
+
+	test("guest-preview mounts isolated local workspace on signed-out, isolates on sign-in, preserves dirty edits on transient disconnect, and locks on revoke", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+
+		try {
+			const observed: Array<{ key: string; isGuest: boolean; editor: EditorCore }> = [];
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				const editor = EditorCore.getInstance();
+				observed.push({ key: workspaceKey, isGuest, editor });
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(_snapshot, { revoked }) => (
+								<div data-waiting="true" data-revoked={String(revoked)} />
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// 1. Cold guest visit mounts guest local workspace immediately.
+			const guestHtml = render(
+				makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+			);
+			expect(guestHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(guestHtml).toContain('data-guest="true"');
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(storageService.getNimiScope()).toBeNull();
+			const guestEditor = observed[0].editor;
+			await storageService.saveProject({
+				project: makeSampleProject("guest-proj", "Guest Draft"),
+			});
+			await guestEditor.project.loadAllProjects();
+			expect(guestEditor.project.getSavedProjects().map((p) => p.name)).toEqual([
+				"Guest Draft",
+			]);
+
+			// 2. Guest signs in -> guest EditorCore torn down synchronously, Account A has zero guest data.
+			const accountA = createMockNimiScope("web-acct-a");
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			const authHtml = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, accountA.scope),
+						webView: { viewKey: "web-view-a", scope: accountA.scope },
+					},
+					accountA.scope,
+				),
+			);
+			expect(authHtml).toContain('data-key="web-view-a"');
+			expect(authHtml).toContain('data-guest="false"');
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBe(accountA.scope);
+			const editorA = observed[1].editor;
+			expect(editorA).not.toBe(guestEditor);
+			await editorA.project.loadAllProjects();
+			expect(editorA.project.getSavedProjects()).toEqual([]);
+
+			await storageService.saveProject({
+				project: makeSampleProject("alice-proj", "Alice Personal Cut"),
+			});
+			await editorA.project.loadProject({ id: "alice-proj" });
+			editorA.save.markDirty();
+
+			// 3. Transient disconnect retains editorA and fails storage closed (NEVER guest mode!).
+			accountA.controller.abort();
+			const disconnectHtml = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, null),
+						webView: { viewKey: "web-view-a", scope: null },
+					},
+					null,
+				),
+			);
+			expect(disconnectHtml).toContain('data-key="web-view-a"');
+			expect(EditorCore.peekInstance()).toBe(editorA);
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBeNull();
+			expect(editorA.save.getIsDirty()).toBe(true);
+
+			// 4. Revocation locks immediately, tears down editorA, NEVER falls back to guest mode!
+			const revokedHtml = render({
+				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+				revoked: true,
+			});
+			expect(revokedHtml).toContain('data-waiting="true"');
+			expect(revokedHtml).toContain('data-revoked="true"');
+			expect(EditorCore.peekInstance()).toBeNull();
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBeNull();
+
+			// 5. Reconnect fresh session, then manual sign-out (not revoked) tears down editor and isolates private data from guest.
+			const accountB = createMockNimiScope("web-acct-b");
+			const identityB = {
+				status: "signed-in" as const,
+				user: { displayName: "Bob", handle: "@bob", avatarUrl: null },
+				viewKey: "identity-b",
+				signal: new AbortController().signal,
+			};
+			render(
+				makeShellState(
+					{
+						...makeSnapshot(identityB, accountB.scope),
+						webView: { viewKey: "web-view-b", scope: accountB.scope },
+					},
+					accountB.scope,
+				),
+			);
+			const editorB = EditorCore.peekInstance()!;
+			await storageService.saveProject({
+				project: makeSampleProject("bob-secret", "Bob Secret Cut"),
+			});
+			await editorB.project.loadAllProjects();
+			expect(editorB.project.getSavedProjects().map((p) => p.name)).toEqual([
+				"Bob Secret Cut",
+			]);
+
+			const afterSignOutHtml = render(
+				makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+			);
+			expect(afterSignOutHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			const editorGuestAfter = EditorCore.peekInstance()!;
+			expect(editorGuestAfter).not.toBe(editorB);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(storageService.getNimiScope()).toBeNull();
+			await editorGuestAfter.project.loadAllProjects();
+			expect(editorGuestAfter.project.getSavedProjects().map((p) => p.name)).toEqual([
+				"Guest Draft",
+			]);
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
 	});
 
 	test("keeps a dirty Web timeline across a new connection, but retires it on withdrawal", async () => {
@@ -313,7 +492,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			"Bob Video",
 		]);
 
-		// Step 3: scopeB -> null (sign-out) tears down editorB synchronously.
+		// Step 3: scopeB -> null (sign-out with allowGuest=false or revocation) tears down editorB synchronously.
 		const signedOutState = makeShellState(
 			makeSnapshot({ status: "signed-out" }, null),
 			null,
@@ -321,6 +500,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		renderToStaticMarkup(
 			<NimiShellProvider value={signedOutState}>
 				<OpenCutWorkspaceGate
+					allowGuest={false}
 					renderWorkspace={(workspaceKey) => (
 						<FakeProjectsPage key={workspaceKey} workspaceKey={workspaceKey} />
 					)}

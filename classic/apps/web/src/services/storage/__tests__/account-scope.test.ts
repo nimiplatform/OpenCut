@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { EditorCore } from "@/core";
 import type { MediaAsset } from "@/media/types";
+import { timelineHasAudio } from "@/media/audio";
+import { ensureGuestEntryProject } from "@/nimi/guest-sample";
+import {
+	GUEST_SAMPLE_PROJECT_ID,
+	teardownActiveEditorCore,
+} from "@/nimi/workspace-scope";
+import type { TextElement } from "@/timeline";
 import { isNimiStorageNotFoundError } from "@/services/storage/nimi-adapter";
 import {
 	NimiStorageAbortedError,
 	NimiStorageUnavailableError,
 	StorageService,
+	storageService,
 } from "@/services/storage/service";
 import {
 	createMockNimiScope,
@@ -20,7 +29,13 @@ describe("StorageService Nimi Runtime-mediated storage", () => {
 		expect(isNimiStorageNotFoundError(new Error("permission-denied"))).toBe(false);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		teardownActiveEditorCore();
+		if (storageService.isGuestMode()) {
+			await storageService.deleteProjectMedia({ projectId: GUEST_SAMPLE_PROJECT_ID });
+			await storageService.clearAllData();
+		}
+		storageService.setNimiScope(null);
 		globalThis.indexedDB = originalIndexedDB;
 		URL.createObjectURL = originalCreateObjectURL;
 	});
@@ -233,5 +248,151 @@ describe("StorageService Nimi Runtime-mediated storage", () => {
 		expect(accountB.jsonFiles.size).toBe(0);
 		expect(accountB.assetFiles.size).toBe(0);
 		expect(await service.loadAllProjectsMetadata()).toEqual([]);
+	});
+
+	test("isolates guest local projects & media from signed-in Nimi Runtime storage without auto-migration", async () => {
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:guest-mock-url";
+
+		const service = new StorageService();
+		const accountA = createMockNimiScope("acct-a-guest-isolation");
+
+		service.setGuestMode(true);
+		expect(service.isGuestMode()).toBe(true);
+		expect(service.getNimiScope()).toBeNull();
+		expect(service.isFullySupported()).toBe(true);
+
+		await service.saveProject({
+			project: makeSampleProject("guest-draft", "Guest Local Cut"),
+		});
+		const guestFile = new File([new Uint8Array([1, 2, 3, 4])], "clip.wav", {
+			type: "audio/wav",
+		});
+		await service.saveMediaAsset({
+			projectId: "guest-draft",
+			mediaAsset: {
+				id: "guest-asset-1",
+				name: "clip.wav",
+				type: "audio",
+				file: guestFile,
+				url: "blob:init",
+				duration: 2,
+			},
+		});
+
+		expect((await service.loadAllProjectsMetadata()).map((p) => p.name)).toEqual([
+			"Guest Local Cut",
+		]);
+		expect(await service.loadAllMediaAssets({ projectId: "guest-draft" })).toHaveLength(1);
+
+		// Sign in to Account A: guest drafts must NOT appear or auto-migrate into Account A.
+		service.setNimiScope(accountA.scope);
+		expect(service.isGuestMode()).toBe(false);
+		expect(await service.loadAllProjectsMetadata()).toEqual([]);
+		expect(accountA.jsonFiles.size).toBe(0);
+		expect(accountA.assetFiles.size).toBe(0);
+
+		await service.saveProject({
+			project: makeSampleProject("private-proj", "Alice Private Cut"),
+		});
+		expect((await service.loadAllProjectsMetadata()).map((p) => p.name)).toEqual([
+			"Alice Private Cut",
+		]);
+
+		// Switch back to guest mode: Alice's private project is completely invisible, guest draft is preserved.
+		service.setGuestMode(true);
+		expect((await service.loadAllProjectsMetadata()).map((p) => p.name)).toEqual([
+			"Guest Local Cut",
+		]);
+		expect(await service.loadProject({ id: "private-proj" })).toBeNull();
+
+		// Explicit fail-closed detach clears guest mode too.
+		service.setNimiScope(null);
+		expect(service.isGuestMode()).toBe(false);
+		expect(service.isFullySupported()).toBe(false);
+		await expect(service.loadAllProjectsMetadata()).rejects.toBeInstanceOf(
+			NimiStorageUnavailableError,
+		);
+	});
+
+	test("seeds a real editable guest sample project with visual clips, WAV audio, and captions only in guest mode", async () => {
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:sample-url";
+
+		// Refuses to seed into an authenticated account!
+		const accountA = createMockNimiScope("acct-a-no-seed");
+		storageService.setNimiScope(accountA.scope);
+		expect(await ensureGuestEntryProject()).toBeNull();
+		expect(accountA.jsonFiles.size).toBe(0);
+		expect(accountA.assetFiles.size).toBe(0);
+
+		// Seeds once in guest mode with real Classic scenes, media assets, audio, and captions.
+		storageService.setGuestMode(true);
+		const seededId = await ensureGuestEntryProject();
+		expect(seededId).toBe(GUEST_SAMPLE_PROJECT_ID);
+
+		const loaded = await storageService.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+		expect(loaded).not.toBeNull();
+		const project = loaded!.project;
+		expect(project.metadata.name).toBe("Sample Cut");
+		expect(project.scenes).toHaveLength(1);
+		const mainScene = project.scenes[0];
+		expect(mainScene.tracks.main.elements).toHaveLength(2);
+		expect(mainScene.tracks.audio).toHaveLength(1);
+		expect(mainScene.tracks.overlay).toHaveLength(1);
+		expect(mainScene.tracks.overlay[0].type).toBe("text");
+		expect(mainScene.tracks.overlay[0].elements).toHaveLength(2);
+
+		const loadedAssets = await storageService.loadAllMediaAssets({
+			projectId: GUEST_SAMPLE_PROJECT_ID,
+		});
+		expect(loadedAssets).toHaveLength(3);
+		expect(
+			timelineHasAudio({
+				tracks: mainScene.tracks,
+				mediaAssets: loadedAssets,
+			}),
+		).toBe(true);
+
+		// Load into real EditorCore, edit timeline (delete second clip & edit caption text), save, and reload!
+		const editor = EditorCore.getInstance();
+		await editor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+		const initialDuration = editor.timeline.getTotalDuration();
+		expect(initialDuration).toBeGreaterThan(0);
+
+		const activeScene = editor.scenes.getActiveScene();
+		const mainTrackId = activeScene.tracks.main.id;
+		const secondClipId = activeScene.tracks.main.elements[1].id;
+		const captionTrack = activeScene.tracks.overlay[0];
+		const firstCaptionId = captionTrack.elements[0].id;
+
+		editor.timeline.deleteElements({
+			elements: [{ trackId: mainTrackId, elementId: secondClipId }],
+		});
+		editor.timeline.updateElements({
+			updates: [
+				{
+					trackId: captionTrack.id,
+					elementId: firstCaptionId,
+					patch: { params: { content: "Trimmed guest cut" } },
+				},
+			],
+		});
+		await editor.save.flush();
+		teardownActiveEditorCore(editor);
+
+		// Reopen in a fresh EditorCore: edits & shorter main track persist in guest local storage.
+		const reopened = EditorCore.getInstance();
+		await reopened.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+		const reopenedScene = reopened.scenes.getActiveScene();
+		expect(reopenedScene.tracks.main.elements).toHaveLength(1);
+		const reopenedCaption = reopenedScene.tracks.overlay[0].elements[0] as TextElement;
+		expect(reopenedCaption.params.content).toBe("Trimmed guest cut");
+
+		// Subsequent ensureGuestEntryProject returns the edited guest project without overwriting it.
+		const secondId = await ensureGuestEntryProject();
+		expect(secondId).toBe(GUEST_SAMPLE_PROJECT_ID);
+		const reloaded = await storageService.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+		expect(reloaded?.project.scenes[0].tracks.main.elements).toHaveLength(1);
 	});
 });

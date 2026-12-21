@@ -16,6 +16,10 @@ import type {
 	CaptionChunk,
 	TranscriptionLanguage,
 } from "@/transcription/types";
+import {
+	isNimiConnectionRequiredResult,
+	requireNimiRuntime,
+} from "@nimiplatform/app-shell";
 import { transcribeTimeline } from "@/services/transcription/service";
 import { useNimiShellState } from "@/nimi/shell-context";
 import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
@@ -91,7 +95,7 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
-	const { snapshot, shell } = useNimiShellState();
+	const { shell } = useNimiShellState();
 	const needsModel = processing.status === "idle" && processing.modelIssue;
 	useEffect(() => {
 		if (!needsModel || !shell) return;
@@ -102,6 +106,7 @@ export function Captions() {
 		return () => shell.removeEventListener("nimi:slot-change", onSlotChange);
 	}, [shell, needsModel]);
 	const request = useRef<AbortController | null>(null);
+	const requestingRuntime = useRef(false);
 	useEffect(() => () => request.current?.abort(), []);
 	const isProcessing = processing.status === "processing";
 
@@ -119,8 +124,40 @@ export function Captions() {
 	};
 
 	const handleGenerateTranscript = async () => {
-		if (snapshot.runtime.status !== "connected" || request.current) return;
-		const scope = snapshot.runtime.scope;
+		if (request.current || requestingRuntime.current) return;
+		requestingRuntime.current = true;
+		let runtimeGuard: Awaited<ReturnType<typeof requireNimiRuntime>>;
+		try {
+			runtimeGuard = await requireNimiRuntime({
+				feature: "AI Captions",
+				action: "ai",
+				slotId: "transcribe",
+			});
+		} catch (error) {
+			requestingRuntime.current = false;
+			dispatch({
+				type: "fail",
+				error: error instanceof Error ? error.message : "Unable to connect to Nimi.",
+			});
+			return;
+		}
+		requestingRuntime.current = false;
+
+		if (!runtimeGuard.ok) {
+			if (isNimiConnectionRequiredResult(runtimeGuard) && runtimeGuard.prompted) {
+				return;
+			}
+			dispatch({
+				type: "fail",
+				error:
+					runtimeGuard.reason === "connecting"
+						? "Connecting to Nimi… Try generating captions again in a moment."
+						: "Nimi transcription is currently unavailable.",
+			});
+			return;
+		}
+
+		const scope = runtimeGuard.scope;
 		const controller = new AbortController();
 		request.current = controller;
 		const signal = AbortSignal.any([scope.signal, controller.signal]);
@@ -325,16 +362,11 @@ export function Captions() {
 						type="button"
 						className="mt-auto h-auto min-h-9 w-full whitespace-normal px-2 py-2 leading-tight"
 						onClick={handleGenerateTranscript}
-						disabled={isProcessing || snapshot.runtime.status !== "connected" || activeDiagnostics.length > 0}
+						disabled={isProcessing || activeDiagnostics.length > 0}
 					>
 						{isProcessing && <Spinner className="mr-1" />}
 						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
-					{snapshot.runtime.status !== "connected" && (
-						<p role="status" className="text-sm text-muted-foreground">
-							Reconnect to generate captions.
-						</p>
-					)}
 					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
 					{error && (
 						<div role="alert" className="bg-destructive/10 border-destructive/20 rounded-md border p-3">

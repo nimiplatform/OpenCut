@@ -1,4 +1,5 @@
 import type { NimiAppScope } from "@nimiplatform/app-shell";
+import { isNimiStorageNotFoundError as isSdkNimiStorageNotFoundError } from "@nimiplatform/sdk/app";
 import type { StorageAdapter } from "./types";
 
 type NimiStorageJsonValue = Parameters<
@@ -54,6 +55,9 @@ function readErrorStrings(error: unknown): string[] {
 }
 
 export function isNimiStorageNotFoundError(error: unknown): boolean {
+	if (isSdkNimiStorageNotFoundError(error)) {
+		return true;
+	}
 	for (const token of readErrorStrings(error)) {
 		if (
 			token === "APP_STORAGE_ENTRY_NOT_FOUND" ||

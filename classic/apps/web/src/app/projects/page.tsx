@@ -64,6 +64,8 @@ import {
 import { DeleteProjectDialog } from "@/project/components/delete-project-dialog";
 import { ProjectInfoDialog } from "@/project/components/project-info-dialog";
 import { RenameProjectDialog } from "@/project/components/rename-project-dialog";
+import { createGuestSampleProject } from "@/nimi/guest-sample";
+import { storageService } from "@/services/storage/service";
 import { cn } from "@/utils/ui";
 const formatProjectDuration = ({
 	duration,
@@ -990,6 +992,22 @@ function EmptyState() {
 		);
 	}
 
+	const isGuest = storageService.isGuestMode();
+	const handleOpenSampleProject = async () => {
+		try {
+			const projectId = await createGuestSampleProject();
+			if (projectId) {
+				await editor.project.loadAllProjects();
+				navigate(`/editor/${projectId}`);
+			}
+		} catch (error) {
+			toast.error("Failed to open sample project", {
+				description:
+					error instanceof Error ? error.message : "Please try again",
+			});
+		}
+	};
+
 	return (
 		<div className="flex flex-col items-center justify-center gap-6 py-16 text-center">
 			<div className="flex flex-col items-center gap-2">
@@ -1004,10 +1022,17 @@ function EmptyState() {
 					Create a project to import footage and begin editing.
 				</p>
 			</div>
-			<Button size="lg" className="gap-2" onClick={handleCreateProject}>
-				<HugeiconsIcon icon={PlusSignIcon} />
-				Create your first project
-			</Button>
+			<div className="flex flex-wrap items-center justify-center gap-3">
+				<Button size="lg" className="gap-2" onClick={handleCreateProject}>
+					<HugeiconsIcon icon={PlusSignIcon} />
+					Create your first project
+				</Button>
+				{isGuest && (
+					<Button size="lg" variant="outline" onClick={handleOpenSampleProject}>
+						Open sample project
+					</Button>
+				)}
+			</div>
 		</div>
 	);
 }

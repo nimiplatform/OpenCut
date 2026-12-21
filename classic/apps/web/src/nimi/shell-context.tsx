@@ -21,6 +21,7 @@ export interface NimiShellState {
   readonly scope: NimiAppScope | null;
   readonly snapshot: NimiAppSessionSnapshot;
   readonly viewKey: string;
+  readonly revoked?: boolean;
 }
 
 const NimiShellContext = createContext<NimiShellState>({
@@ -28,6 +29,7 @@ const NimiShellContext = createContext<NimiShellState>({
   scope: null,
   snapshot: EMPTY_SNAPSHOT,
   viewKey: 'pending',
+  revoked: false,
 });
 
 export function NimiShellProvider({
@@ -48,12 +50,22 @@ export function NimiShellProvider({
   return <LiveNimiShellProvider>{children}</LiveNimiShellProvider>;
 }
 
+function getReadyNimiShell(): NimiShellElement | null {
+  const el = getNimiShell();
+  return el?.ready ? el : null;
+}
+
 function LiveNimiShellProvider({ children }: { children: ReactNode }) {
-  const [shell, setShell] = useState<NimiShellElement | null>(() => getNimiShell());
+  const [shell, setShell] = useState<NimiShellElement | null>(getReadyNimiShell);
   const [snapshot, setSnapshot] = useState<NimiAppSessionSnapshot>(
-    () => getNimiShell()?.snapshot ?? EMPTY_SNAPSHOT,
+    () => getReadyNimiShell()?.snapshot ?? EMPTY_SNAPSHOT,
   );
-  const [scope, setScope] = useState<NimiAppScope | null>(() => getNimiShell()?.scope ?? null);
+  const [scope, setScope] = useState<NimiAppScope | null>(
+    () => getReadyNimiShell()?.scope ?? null,
+  );
+  const [revoked, setRevoked] = useState<boolean>(
+    () => getReadyNimiShell()?.snapshot.pendingRevocation ?? false,
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -63,15 +75,56 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
       setShell(el);
       setSnapshot(el.snapshot);
       setScope(el.scope);
+      setRevoked((current) => {
+        if (el.snapshot.pendingRevocation) return true;
+        if (
+          el.snapshot.identity.status === 'signed-in' &&
+          el.snapshot.runtime.status === 'connected' &&
+          el.scope &&
+          !el.scope.signal.aborted
+        ) {
+          return false;
+        }
+        return current;
+      });
+      const isExplicitSignOut = (reason?: string) =>
+        !el.snapshot.pendingRevocation &&
+        (reason === 'signed-out' ||
+          (el.snapshot.identity.status === 'signed-out' &&
+            el.snapshot.runtime.status === 'disconnected' &&
+            el.snapshot.runtime.reason === 'signed-out'));
       const onStateChange = () => {
         setSnapshot(el.snapshot);
         setScope(el.scope);
+        if (el.snapshot.pendingRevocation) {
+          setRevoked(true);
+        } else if (
+          (el.snapshot.identity.status === 'signed-in' &&
+            el.snapshot.runtime.status === 'connected' &&
+            el.scope &&
+            !el.scope.signal.aborted) ||
+          isExplicitSignOut()
+        ) {
+          setRevoked(false);
+        }
       };
-      const onScopeChange = () => {
+      const onScopeChange = (event: CustomEvent<{ reason?: string }>) => {
         setScope(el.scope);
         setSnapshot(el.snapshot);
+        if (event.detail?.reason === 'revoked') {
+          setRevoked(true);
+        } else if (
+          ((event.detail?.reason === 'connected' &&
+            el.scope &&
+            !el.scope.signal.aborted) ||
+            isExplicitSignOut(event.detail?.reason)) &&
+          !el.snapshot.pendingRevocation
+        ) {
+          setRevoked(false);
+        }
       };
       const onRevoked = () => {
+        setRevoked(true);
         setScope(null);
         setSnapshot(el.snapshot);
       };
@@ -91,8 +144,8 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
       };
     };
 
-    const existing = getNimiShell();
-    if (existing?.ready) {
+    const existing = getReadyNimiShell();
+    if (existing) {
       bind(existing);
     } else {
       void waitForNimiShell({ signal: controller.signal, timeoutMs: 0 })
@@ -128,7 +181,15 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
     ?? 'default';
 
   return (
-    <NimiShellContext.Provider value={{ shell, scope, snapshot, viewKey }}>
+    <NimiShellContext.Provider
+      value={{
+        shell,
+        scope,
+        snapshot,
+        viewKey,
+        revoked: revoked || snapshot.pendingRevocation,
+      }}
+    >
       {children}
     </NimiShellContext.Provider>
   );

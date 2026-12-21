@@ -10,14 +10,24 @@ import {
 	encodeNimiStorageSegment,
 } from "./nimi-adapter";
 import {
+	createGuestMemoryFallbackState,
+	createGuestProjectMediaAdapters,
+	createGuestProjectsAdapter,
+	createGuestSavedSoundsAdapter,
+	type JsonStorageAdapter,
+} from "./guest-adapter";
+import {
 	type StorageCapacityCheckResult,
 	StorageQuotaExceededError,
+	evaluateStorageCapacity,
 	isStorageQuotaExceededError,
+	readStorageQuotaStatus,
 } from "./quota";
 import type {
 	MediaAssetData,
 	SerializedProject,
 	SerializedScene,
+	StorageAdapter,
 } from "./types";
 import type { SavedSoundsData, SavedSound, SoundEffect } from "@/sounds/types";
 import {
@@ -58,50 +68,64 @@ function normalizeBookmarks({ raw }: { raw: unknown }): Bookmark[] {
 		.filter((b): b is Bookmark => b !== null);
 }
 
-interface ActiveScopeBinding {
-	readonly scope: NimiAppScope;
+type StorageMode =
+	| { readonly kind: "none" }
+	| { readonly kind: "nimi"; readonly scope: NimiAppScope }
+	| { readonly kind: "guest" };
+
+interface ActiveStorageBinding {
+	readonly kind: "nimi" | "guest";
+	readonly scope: NimiAppScope | null;
 	readonly generation: number;
-	readonly projectsAdapter: NimiStorageJsonAdapter<SerializedProject>;
-	readonly savedSoundsAdapter: NimiStorageJsonAdapter<SavedSoundsData>;
+	readonly projectsAdapter: JsonStorageAdapter<SerializedProject>;
+	readonly savedSoundsAdapter: JsonStorageAdapter<SavedSoundsData>;
 	readonly isCurrent: () => boolean;
 	readonly assertCurrent: () => void;
 }
 
 class StorageService {
-	private nimiScope: NimiAppScope | null = null;
+	private mode: StorageMode = { kind: "none" };
 	private scopeGeneration = 0;
-	private projectsAdapter: NimiStorageJsonAdapter<SerializedProject> | null =
-		null;
-	private savedSoundsAdapter: NimiStorageJsonAdapter<SavedSoundsData> | null =
-		null;
+	private projectsAdapter: JsonStorageAdapter<SerializedProject> | null = null;
+	private savedSoundsAdapter: JsonStorageAdapter<SavedSoundsData> | null = null;
 	private mediaAdapters = new Map<
 		string,
 		{
-			mediaMetadataAdapter: NimiStorageJsonAdapter<MediaAssetData>;
-			mediaAssetsAdapter: NimiStorageMediaAdapter;
+			mediaMetadataAdapter: JsonStorageAdapter<MediaAssetData>;
+			mediaAssetsAdapter: StorageAdapter<File>;
 		}
 	>();
 	private migrationsPromise: Promise<void> | null = null;
+	private readonly guestFallbackState = createGuestMemoryFallbackState();
 
 	setNimiScope(scope: NimiAppScope | null): void {
-		if (scope === this.nimiScope) {
-			return;
-		}
-		this.scopeGeneration += 1;
-		this.nimiScope = scope;
-		this.migrationsPromise = null;
-		this.mediaAdapters.clear();
-
 		if (!scope) {
+			if (this.mode.kind === "none") {
+				return;
+			}
+			this.scopeGeneration += 1;
+			this.mode = { kind: "none" };
+			this.migrationsPromise = null;
+			this.mediaAdapters.clear();
 			this.projectsAdapter = null;
 			this.savedSoundsAdapter = null;
 			return;
 		}
 
+		if (this.mode.kind === "nimi" && this.mode.scope === scope) {
+			return;
+		}
+
+		this.scopeGeneration += 1;
+		this.mode = { kind: "nimi", scope };
+		this.migrationsPromise = null;
+		this.mediaAdapters.clear();
+
 		const generation = this.scopeGeneration;
 		const isCurrent = () =>
 			this.scopeGeneration === generation &&
-			this.nimiScope === scope &&
+			this.mode.kind === "nimi" &&
+			this.mode.scope === scope &&
 			!scope.signal.aborted;
 
 		this.projectsAdapter = new NimiStorageJsonAdapter<SerializedProject>({
@@ -116,29 +140,86 @@ class StorageService {
 		});
 	}
 
+	setGuestMode(enabled: boolean): void {
+		if (!enabled) {
+			if (this.mode.kind === "guest") {
+				this.setNimiScope(null);
+			}
+			return;
+		}
+
+		if (this.mode.kind === "guest") {
+			return;
+		}
+
+		this.scopeGeneration += 1;
+		this.mode = { kind: "guest" };
+		this.migrationsPromise = null;
+		this.mediaAdapters.clear();
+		this.projectsAdapter = createGuestProjectsAdapter<SerializedProject>(
+			this.guestFallbackState,
+		);
+		this.savedSoundsAdapter = createGuestSavedSoundsAdapter<SavedSoundsData>(
+			this.guestFallbackState,
+		);
+	}
+
 	getNimiScope(): NimiAppScope | null {
-		return this.nimiScope;
+		return this.mode.kind === "nimi" ? this.mode.scope : null;
+	}
+
+	isGuestMode(): boolean {
+		return this.mode.kind === "guest";
 	}
 
 	hasActiveScope(): boolean {
-		return this.nimiScope !== null && !this.nimiScope.signal.aborted;
+		return this.mode.kind === "nimi" && !this.mode.scope.signal.aborted;
 	}
 
-	private requireScopeBinding(): ActiveScopeBinding {
-		const scope = this.nimiScope;
-		if (!scope || !this.projectsAdapter || !this.savedSoundsAdapter) {
+	hasActiveStorage(): boolean {
+		return this.hasActiveScope() || this.mode.kind === "guest";
+	}
+
+	private requireScopeBinding(): ActiveStorageBinding {
+		if (
+			this.mode.kind === "none" ||
+			!this.projectsAdapter ||
+			!this.savedSoundsAdapter
+		) {
 			throw new NimiStorageUnavailableError();
 		}
-		if (scope.signal.aborted) {
-			throw new NimiStorageAbortedError();
+		if (this.mode.kind === "nimi") {
+			const scope = this.mode.scope;
+			if (scope.signal.aborted) {
+				throw new NimiStorageAbortedError();
+			}
+			const generation = this.scopeGeneration;
+			const isCurrent = () =>
+				this.scopeGeneration === generation &&
+				this.mode.kind === "nimi" &&
+				this.mode.scope === scope &&
+				!scope.signal.aborted;
+			return {
+				kind: "nimi",
+				scope,
+				generation,
+				projectsAdapter: this.projectsAdapter,
+				savedSoundsAdapter: this.savedSoundsAdapter,
+				isCurrent,
+				assertCurrent: () => {
+					if (!isCurrent()) {
+						throw new NimiStorageAbortedError();
+					}
+				},
+			};
 		}
+
 		const generation = this.scopeGeneration;
 		const isCurrent = () =>
-			this.scopeGeneration === generation &&
-			this.nimiScope === scope &&
-			!scope.signal.aborted;
+			this.scopeGeneration === generation && this.mode.kind === "guest";
 		return {
-			scope,
+			kind: "guest",
+			scope: null,
 			generation,
 			projectsAdapter: this.projectsAdapter,
 			savedSoundsAdapter: this.savedSoundsAdapter,
@@ -187,25 +268,30 @@ class StorageService {
 		binding,
 	}: {
 		projectId: string;
-		binding: ActiveScopeBinding;
+		binding: ActiveStorageBinding;
 	}) {
 		const existing = this.mediaAdapters.get(projectId);
 		if (existing) {
 			return existing;
 		}
-		const encodedProjectId = encodeNimiStorageSegment(projectId);
-		const created = {
-			mediaMetadataAdapter: new NimiStorageJsonAdapter<MediaAssetData>({
-				scope: binding.scope,
-				namespace: `opencut/media-meta/${encodedProjectId}`,
-				isCurrent: binding.isCurrent,
-			}),
-			mediaAssetsAdapter: new NimiStorageMediaAdapter({
-				scope: binding.scope,
-				projectId,
-				isCurrent: binding.isCurrent,
-			}),
-		};
+		const created =
+			binding.kind === "nimi" && binding.scope
+				? {
+						mediaMetadataAdapter: new NimiStorageJsonAdapter<MediaAssetData>({
+							scope: binding.scope,
+							namespace: `opencut/media-meta/${encodeNimiStorageSegment(projectId)}`,
+							isCurrent: binding.isCurrent,
+						}),
+						mediaAssetsAdapter: new NimiStorageMediaAdapter({
+							scope: binding.scope,
+							projectId,
+							isCurrent: binding.isCurrent,
+						}),
+					}
+				: createGuestProjectMediaAdapters<MediaAssetData>(
+						projectId,
+						this.guestFallbackState,
+					);
 		this.mediaAdapters.set(projectId, created);
 		return created;
 	}
@@ -215,7 +301,12 @@ class StorageService {
 	}: {
 		size: number;
 	}): Promise<StorageCapacityCheckResult> {
-		this.requireScopeBinding();
+		const binding = this.requireScopeBinding();
+		if (binding.kind === "guest") {
+			const quotaStatus = await readStorageQuotaStatus();
+			binding.assertCurrent();
+			return evaluateStorageCapacity({ requiredBytes: size, quotaStatus });
+		}
 		if (size > NIMI_MAX_ASSET_BYTES) {
 			return {
 				canStore: false,
@@ -744,15 +835,15 @@ class StorageService {
 	}
 
 	isOPFSSupported(): boolean {
-		return this.hasActiveScope();
+		return this.hasActiveStorage();
 	}
 
 	isIndexedDBSupported(): boolean {
-		return this.hasActiveScope();
+		return this.hasActiveStorage();
 	}
 
 	isFullySupported(): boolean {
-		return this.hasActiveScope();
+		return this.hasActiveStorage();
 	}
 }
 

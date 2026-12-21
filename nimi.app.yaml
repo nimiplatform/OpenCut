@@ -14,14 +14,14 @@ locales:
     display_name: OpenCut
     summary: 在同一条时间线上剪辑视频与音频，并将语音转为可编辑字幕。
 surface_tone: auto
-access_mode: auth-required
+access_mode: guest-preview
 app_access:
   - runtime.consume
 ai_slots:
   - slot_id: transcribe
     capability_contract: audio.transcribe
     label: Caption Model
-    required: true
+    required: false
 storage_policy:
   kind: nimi-mediated-default
 desktop:

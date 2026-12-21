@@ -1,24 +1,62 @@
 import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 import { EditorCore } from '@/core';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ensureGuestEntryProject } from '@/nimi/guest-sample';
 import { NimiShellProvider, OpenCutThemeProvider } from '@/nimi/shell-context';
 import {
   OpenCutWorkspaceGate,
   resolveAuthorizedScope,
+  resolveWorkspaceTarget,
   syncEditorWorkspaceScope,
+  syncEditorWorkspaceTarget,
   teardownActiveEditorCore,
 } from '@/nimi/workspace-scope';
 import Projects from '@/app/projects/page';
 import Editor from '@/app/editor/[project_id]/page';
 import '@/app/globals.css';
 
-export { resolveAuthorizedScope, syncEditorWorkspaceScope, teardownActiveEditorCore };
+export {
+  resolveAuthorizedScope,
+  resolveWorkspaceTarget,
+  syncEditorWorkspaceScope,
+  syncEditorWorkspaceTarget,
+  teardownActiveEditorCore,
+};
 
-function EditorWorkspace() {
+function GuestWorkspaceEntry() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    let cancelled = false;
+    void ensureGuestEntryProject()
+      .then((projectId) => {
+        if (cancelled) return;
+        navigate(projectId ? `/editor/${projectId}` : '/projects', { replace: true });
+      })
+      .catch((error) => {
+        console.error('Failed to prepare guest sample project:', error);
+        if (!cancelled) {
+          navigate('/projects', { replace: true });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate]);
+
+  return (
+    <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground" role="status">
+      Opening sample project…
+    </div>
+  );
+}
+
+function EditorWorkspace({ isGuest }: { isGuest: boolean }) {
   useEffect(() => {
     const editor = EditorCore.getInstance();
     return () => {
@@ -36,7 +74,10 @@ function EditorWorkspace() {
             <Routes>
               <Route path="/projects" element={<Projects />} />
               <Route path="/editor/:project_id" element={<Editor />} />
-              <Route path="/" element={<Navigate replace to="/projects" />} />
+              <Route
+                path="/"
+                element={isGuest ? <GuestWorkspaceEntry /> : <Navigate replace to="/projects" />}
+              />
             </Routes>
           </HashRouter>
         </TooltipProvider>
@@ -46,12 +87,20 @@ function EditorWorkspace() {
   );
 }
 
-function WaitingForSession({ snapshot }: { snapshot: NimiAppSessionSnapshot }) {
-  const message = snapshot.identity.status === 'signed-out'
-    ? 'Sign in with Nimi to open your projects.'
-    : snapshot.identity.status === 'unavailable'
-      ? 'Nimi authentication is currently unavailable.'
-      : 'Opening your projects…';
+function WaitingForSession({
+  snapshot,
+  revoked,
+}: {
+  snapshot: NimiAppSessionSnapshot;
+  revoked: boolean;
+}) {
+  const message = revoked
+    ? 'Your Nimi session is paused or signed out.'
+    : snapshot.identity.status === 'signed-out'
+      ? 'Sign in with Nimi to open your projects.'
+      : snapshot.identity.status === 'unavailable'
+        ? 'Nimi authentication is currently unavailable.'
+        : 'Opening your projects…';
 
   return (
     <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground" role="status">
@@ -64,8 +113,12 @@ export function OpenCutApp() {
   return (
     <div className="opencut-window">
       <OpenCutWorkspaceGate
-        renderWorkspace={(workspaceKey) => <EditorWorkspace key={workspaceKey} />}
-        renderWaiting={(snapshot) => <WaitingForSession snapshot={snapshot} />}
+        renderWorkspace={(workspaceKey, { isGuest }) => (
+          <EditorWorkspace key={workspaceKey} isGuest={isGuest} />
+        )}
+        renderWaiting={(snapshot, { revoked }) => (
+          <WaitingForSession snapshot={snapshot} revoked={revoked} />
+        )}
       />
     </div>
   );

@@ -14,6 +14,8 @@ import {
 	initializeGpuRenderer,
 	isGpuAvailable,
 } from "@/services/renderer/gpu-renderer";
+import { storageService } from "@/services/storage/service";
+import { isGuestProjectId } from "@/nimi/workspace-scope";
 
 interface EditorProviderProps {
 	projectId: string;
@@ -36,6 +38,10 @@ export function EditorProvider({ projectId, children }: EditorProviderProps) {
 		const editor = EditorCore.getInstance();
 
 		const loadProject = async () => {
+			if (!storageService.isGuestMode() && isGuestProjectId(projectId)) {
+				navigate("/projects", { replace: true });
+				return;
+			}
 			try {
 				setIsLoading(true);
 				await initializeGpuRenderer();
@@ -55,6 +61,10 @@ export function EditorProvider({ projectId, children }: EditorProviderProps) {
 						err.message.includes("does not exist"));
 
 				if (isNotFound) {
+					if (storageService.isGuestMode() || isGuestProjectId(projectId)) {
+						navigate("/projects", { replace: true });
+						return;
+					}
 					try {
 						const newProjectId = await editor.project.createNewProject({
 							name: "Untitled Project",
