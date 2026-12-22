@@ -184,23 +184,28 @@ export class ProjectManager {
 	}
 
 	async saveCurrentProject(): Promise<boolean> {
-		if (!this.active) return false;
+		const project = this.active;
+		if (!project) return false;
 
 		try {
 			const scenes = this.editor.scenes.getScenes();
 			const updatedProject = {
-				...this.active,
+				...project,
 				scenes,
 				metadata: {
-					...this.active.metadata,
+					...project.metadata,
 					duration: getProjectDurationFromScenes({ scenes }),
 					updatedAt: new Date(),
 				},
 			};
 
 			await storageService.saveProject({ project: updatedProject });
-			this.active = updatedProject;
-			this.updateMetadata(updatedProject);
+			// Edits replace the project object even when its ID stays the same.
+			// Only publish this snapshot if the editor still holds its source.
+			if (this.active === project) {
+				this.active = updatedProject;
+				this.updateMetadata(updatedProject);
+			}
 			return true;
 		} catch (error) {
 			console.error("Failed to save project:", error);

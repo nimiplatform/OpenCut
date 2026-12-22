@@ -25,6 +25,7 @@ import {
 } from "@/nimi/workspace-scope";
 import {
 	NimiStorageAbortedError,
+	StorageService,
 	storageService,
 } from "@/services/storage/service";
 import { transcribeTimeline } from "@/services/transcription/service";
@@ -1779,6 +1780,94 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			globalThis.indexedDB = originalIndexedDB;
 		}
 	});
+
+	test("a pending project save preserves newer settings in the editor, follow-up write and guest copy", async () => {
+		syncEditorWorkspaceScope(null, GUEST_WORKSPACE_KEY);
+		const editor = EditorCore.getInstance();
+		const project = makeSampleProject(GUEST_SAMPLE_PROJECT_ID, "Guest cut");
+		project.metadata.thumbnail = "sample";
+		await storageService.saveProject({ project });
+		await editor.project.loadProject({ id: project.metadata.id });
+		await editor.project.updateSettings({
+			settings: { fps: { numerator: 24, denominator: 1 } },
+		});
+
+		const written = Promise.withResolvers<void>();
+		const released = Promise.withResolvers<void>();
+		const save = storageService.saveProject.bind(storageService);
+		const writes: number[] = [];
+		const spy = spyOn(storageService, "saveProject").mockImplementation(
+			async (input) => {
+				writes.push(input.project.settings.fps.numerator);
+				await save(input);
+				written.resolve();
+				await released.promise;
+			},
+		);
+		try {
+			const pending = editor.save.flush();
+			await written.promise;
+			const fps = { numerator: 30, denominator: 1 };
+			await editor.project.updateSettings({ settings: { fps } });
+			expect(editor.project.getActive().settings.fps).toEqual(fps);
+			const { scope } = createMockNimiScope("personal-copy");
+			const copying = copyGuestProjectToNimiScope({
+				scope,
+				projectId: project.metadata.id,
+				editor,
+			});
+			released.resolve();
+			await pending;
+			const copied = await copying;
+			const local = await storageService.loadProject({ id: project.metadata.id });
+			const personal = new StorageService();
+			personal.setNimiScope(scope);
+			const remote = await personal.loadProject({ id: copied.projectId });
+
+			expect(writes).toEqual([24, 30]);
+			expect(editor.project.getActive().settings.fps).toEqual(fps);
+			expect(local?.project.settings.fps).toEqual(fps);
+			expect(remote?.project.settings.fps).toEqual(fps);
+			expect(editor.save.getIsDirty()).toBe(false);
+			expect(storageService.isGuestMode()).toBe(true);
+		} finally {
+			released.resolve();
+			spy.mockRestore();
+		}
+	});
+
+	test.each(["switch", "close"])(
+		"a pending project save does not reactivate the previous project after %s",
+		async (action) => {
+			const backend = createMockNimiScope("project-switch");
+			syncEditorWorkspaceScope(backend.scope);
+			const editor = EditorCore.getInstance();
+			for (const id of ["first", "second"]) {
+				const project = makeSampleProject(id, id);
+				project.metadata.thumbnail = "sample";
+				await storageService.saveProject({ project });
+			}
+			await editor.project.loadProject({ id: "first" });
+			const writing = Promise.withResolvers<void>();
+			const released = Promise.withResolvers<void>();
+			backend.writeJsonHook = async () => {
+				writing.resolve();
+				await released.promise;
+			};
+			const pending = editor.save.flush();
+			await writing.promise;
+			if (action === "switch") {
+				await editor.project.loadProject({ id: "second" });
+			} else {
+				editor.project.closeProject();
+			}
+			released.resolve();
+			await pending;
+			expect(editor.project.getActiveOrNull()?.metadata.id).toBe(
+				action === "switch" ? "second" : undefined,
+			);
+		},
+	);
 
 	test("SaveManager.flush() coalesces concurrent calls when idle or during autosave and recovers from sync throws", async () => {
 		const originalIndexedDB = globalThis.indexedDB;
