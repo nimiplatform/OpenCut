@@ -21,6 +21,7 @@ import { useEditor } from "@/editor/use-editor";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
+import { useOpenCutWorkspace } from "@/nimi/workspace-scope";
 import {
 	createPreviewOverlayControl,
 	isPreviewOverlayVisible,
@@ -42,6 +43,7 @@ export default function Editor() {
 			<EditorProvider projectId={projectId}>
 				<div className="bg-background flex h-screen w-screen flex-col overflow-hidden">
 					<DegradedRendererBanner />
+					<LocalDraftWorkspaceBar />
 					<EditorHeader />
 					<div className="min-h-0 min-w-0 flex-1">
 						<EditorLayout />
@@ -70,6 +72,62 @@ function DegradedRendererBanner() {
 			>
 				<HugeiconsIcon icon={Cancel01Icon} />
 			</Button>
+		</div>
+	);
+}
+
+function LocalDraftWorkspaceBar() {
+	const {
+		canTransferOrSwitchToPersonal,
+		isCopyingToPersonal,
+		saveGuestProjectCopyToPersonal,
+		openPersonalWorkspace,
+	} = useOpenCutWorkspace();
+	const [dismissed, setDismissed] = useState(false);
+
+	if (!canTransferOrSwitchToPersonal || dismissed) return null;
+
+	return (
+		<div
+			role="status"
+			className="bg-accent/60 border-b min-h-9 px-3 py-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+		>
+			<span>
+				Editing local draft — AI is ready; this project stays on this device
+				unless you save a copy.
+			</span>
+			<div className="flex items-center gap-1.5">
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="h-6 px-2 text-xs"
+					disabled={isCopyingToPersonal}
+					onClick={() => void saveGuestProjectCopyToPersonal()}
+				>
+					{isCopyingToPersonal ? "Saving copy…" : "Save copy to My Projects"}
+				</Button>
+				<Button
+					type="button"
+					variant="text"
+					size="sm"
+					className="h-6 px-1.5 text-xs"
+					disabled={isCopyingToPersonal}
+					onClick={() => void openPersonalWorkspace()}
+				>
+					Open My Projects
+				</Button>
+				<Button
+					type="button"
+					variant="text"
+					size="icon"
+					className="p-0 w-auto [&_svg]:size-3.5"
+					onClick={() => setDismissed(true)}
+					aria-label="Dismiss local draft notice"
+				>
+					<HugeiconsIcon icon={Cancel01Icon} />
+				</Button>
+			</div>
 		</div>
 	);
 }

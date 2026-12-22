@@ -5,14 +5,29 @@ import type {
 	NimiAppSessionSnapshot,
 } from "@nimiplatform/app-shell";
 import { EditorCore } from "@/core";
+import { ensureGuestEntryProject } from "@/nimi/guest-sample";
+import { copyGuestProjectToNimiScope } from "@/nimi/guest-project-transfer";
 import { NimiShellProvider, type NimiShellState } from "@/nimi/shell-context";
 import {
+	GUEST_SAMPLE_PROJECT_ID,
 	GUEST_WORKSPACE_KEY,
 	OpenCutWorkspaceGate,
+	clearActiveGuestEdit,
+	isGuestProjectId,
+	readStoredActiveGuestEdit,
+	rememberActiveGuestEdit,
 	syncEditorWorkspaceScope,
 	teardownActiveEditorCore,
+	useOpenCutWorkspace,
+	type OpenCutWorkspaceContextValue,
 } from "@/nimi/workspace-scope";
-import { storageService } from "@/services/storage/service";
+import {
+	NimiStorageAbortedError,
+	storageService,
+} from "@/services/storage/service";
+import { transcribeTimeline } from "@/services/transcription/service";
+import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
+import type { TextElement } from "@/timeline";
 import {
 	createMockNimiScope,
 	makeSampleProject,
@@ -46,12 +61,109 @@ function makeShellState(
 	};
 }
 
+function makeMockWindow(initialHash = "#/", initialSearch = "") {
+	const sessionMap = new Map<string, string>();
+	const location = {
+		pathname: "/",
+		search: initialSearch,
+		hash: initialHash,
+	};
+	const history = {
+		replaceState(_state: unknown, _title: string, url?: string | URL | null) {
+			if (typeof url === "string") {
+				const hashIndex = url.indexOf("#");
+				location.hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+			}
+		},
+	};
+	const sessionStorage = {
+		getItem: (key: string) => sessionMap.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			sessionMap.set(key, String(value));
+		},
+		removeItem: (key: string) => {
+			sessionMap.delete(key);
+		},
+		clear: () => {
+			sessionMap.clear();
+		},
+	};
+	class MockAudioContext {
+		async decodeAudioData() {
+			const data = new Float32Array(1600);
+			data.fill(0.1);
+			return {
+				numberOfChannels: 1,
+				sampleRate: 16000,
+				getChannelData: () => data,
+			};
+		}
+		async close() {}
+	}
+	return {
+		location,
+		history,
+		sessionStorage,
+		AudioContext: MockAudioContext,
+	};
+}
+
 describe("OpenCut workspace scope transitions & EditorCore singleton isolation", () => {
+	const originalWindowDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"window",
+	);
+	const originalDocumentDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"document",
+	);
+	const originalCreateObjectURL = URL.createObjectURL;
+	const originalRevokeObjectURL = URL.revokeObjectURL;
+
+	const installMockMeasurementDocument = () => {
+		Object.defineProperty(globalThis, "document", {
+			configurable: true,
+			value: {
+				createElement: (tag: string) =>
+					tag === "canvas"
+						? {
+								width: 0,
+								height: 0,
+								getContext: () => ({
+									font: "",
+									measureText: (text: string) => ({
+										width: text.length * 10,
+										actualBoundingBoxAscent: 12,
+										actualBoundingBoxDescent: 4,
+									}),
+								}),
+							}
+						: {},
+			},
+		});
+	};
+
 	afterEach(async () => {
 		if (storageService.isGuestMode()) {
+			await storageService.deleteProjectMedia({
+				projectId: GUEST_SAMPLE_PROJECT_ID,
+			});
 			await storageService.clearAllData();
 		}
+		clearActiveGuestEdit();
 		syncEditorWorkspaceScope(null);
+		if (originalWindowDescriptor) {
+			Object.defineProperty(globalThis, "window", originalWindowDescriptor);
+		} else {
+			Reflect.deleteProperty(globalThis, "window");
+		}
+		if (originalDocumentDescriptor) {
+			Object.defineProperty(globalThis, "document", originalDocumentDescriptor);
+		} else {
+			Reflect.deleteProperty(globalThis, "document");
+		}
+		URL.createObjectURL = originalCreateObjectURL;
+		URL.revokeObjectURL = originalRevokeObjectURL;
 	});
 
 	test("does not mount workspace or instantiate EditorCore while checking, revoked, missing scope, or signed-out when guest is disabled", () => {
@@ -511,5 +623,863 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 
 		expect(EditorCore.peekInstance()).toBeNull();
 		expect(storageService.getNimiScope()).toBeNull();
+	});
+
+	test("keeps active guest editor mounted across sign-in/connect so AI captions run directly on guest project without auto-upload", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:guest-ai-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			const observed: Array<{ key: string; isGuest: boolean; editor: EditorCore }> = [];
+
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				const editor = EditorCore.getInstance();
+				observed.push({ key: workspaceKey, isGuest, editor });
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(_snapshot, { revoked }) => (
+								<div data-waiting="true" data-revoked={String(revoked)} />
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// 1. Cold guest visit opens guest workspace and loads sample project for editing.
+			const guestHtml = render(
+				makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+			);
+			expect(guestHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(latestWorkspaceCtx!.isGuestWorkspace).toBe(true);
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(false);
+
+			const guestEditor = observed[0].editor;
+			const seededId = await ensureGuestEntryProject();
+			expect(seededId).toBe(GUEST_SAMPLE_PROJECT_ID);
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+			rememberActiveGuestEdit(GUEST_SAMPLE_PROJECT_ID);
+
+			// User makes an unsaved timeline edit in guest mode.
+			const initialScene = guestEditor.scenes.getActiveScene();
+			const firstCaption = initialScene.tracks.overlay[0].elements[0];
+			guestEditor.timeline.updateElements({
+				updates: [
+					{
+						trackId: initialScene.tracks.overlay[0].id,
+						elementId: firstCaption.id,
+						patch: { params: { content: "Guest edit before AI sign-in" } },
+					},
+				],
+			});
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+
+			// 2. Background recheck ("checking") must NOT tear down guest editor.
+			const checkingHtml = render(
+				makeShellState(makeSnapshot({ status: "checking" }, null), null),
+			);
+			expect(checkingHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+
+			// 3. User signs in via Nimi Center (identity signed-in, PC connecting: scope still null).
+			const accountA = createMockNimiScope("web-acct-a-ai");
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			const connectingHtml = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, null),
+						runtime: { status: "connecting", stage: "connecting" },
+						webView: null,
+					},
+					null,
+				),
+			);
+			expect(connectingHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+
+			// 4. PC connects -> live scope arrives! Active guest editor MUST stay mounted & alive!
+			const connectedHtml = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, accountA.scope),
+						webView: { viewKey: "web-view-a", scope: accountA.scope },
+					},
+					accountA.scope,
+				),
+			);
+			expect(connectedHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(connectedHtml).toContain('data-guest="true"');
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(guestEditor.project.getActiveOrNull()?.metadata.id).toBe(
+				GUEST_SAMPLE_PROJECT_ID,
+			);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+			expect(storageService.isGuestMode()).toBe(true);
+			// Zero forced migration or auto-upload to personal storage!
+			expect(accountA.jsonFiles.size).toBe(0);
+			expect(accountA.assetFiles.size).toBe(0);
+			// Connected Nimi scope is exposed for AI and explicit user choices!
+			expect(latestWorkspaceCtx!.isGuestWorkspace).toBe(true);
+			expect(latestWorkspaceCtx!.connectedScope).toBe(accountA.scope);
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(true);
+
+			// 5. Invoke real AI transcription using the live Nimi scope directly on the open guest project!
+			const audioAsset = guestEditor.media
+				.getAssets()
+				.find((asset) => asset.type === "audio");
+			expect(audioAsset).toBeDefined();
+			const captions = await transcribeTimeline(
+				latestWorkspaceCtx!.connectedScope!,
+				audioAsset!.file,
+				"auto",
+				accountA.scope.signal,
+			);
+			expect(captions.length).toBeGreaterThan(0);
+			expect(captions[0].text).toBe("Hello Nimi captions.");
+			expect(accountA.uploadedAiArtifacts).toHaveLength(1);
+
+			installMockMeasurementDocument();
+			const insertedTrackId = insertCaptionChunksAsTextTrack({
+				editor: guestEditor,
+				captions,
+			});
+			expect(insertedTrackId).not.toBeNull();
+			await guestEditor.save.flush();
+
+			// Generated captions are saved to local guest storage; personal storage STILL untouched!
+			expect(accountA.jsonFiles.size).toBe(0);
+			expect(accountA.assetFiles.size).toBe(0);
+			const savedGuest = await storageService.loadProject({
+				id: GUEST_SAMPLE_PROJECT_ID,
+			});
+			const allCaptionTexts = savedGuest!.project.scenes[0].tracks.overlay.flatMap(
+				(track) =>
+					track.type === "text"
+						? track.elements.map((el) => (el as TextElement).params.content)
+						: [],
+			);
+			expect(allCaptionTexts).toContain("Guest edit before AI sign-in");
+			expect(allCaptionTexts).toContain("Hello Nimi captions.");
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("preserves active guest project on sign-out and revocation while clearing Nimi scope and aborting in-flight AI work", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:guest-revoke-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(_snapshot, { revoked }) => (
+								<div data-waiting="true" data-revoked={String(revoked)} />
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// Start in guest editor and sign in.
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			const accountA = createMockNimiScope("web-acct-a-revoke");
+			let aiUploadStarted!: () => void;
+			const uploadStartedPromise = new Promise<void>((resolve) => {
+				aiUploadStarted = resolve;
+			});
+			accountA.transcribeHook = (signal) =>
+				new Promise<void>((_resolve, reject) => {
+					aiUploadStarted();
+					signal?.addEventListener(
+						"abort",
+						() => reject(new DOMException("Aborted", "AbortError")),
+						{ once: true },
+					);
+				});
+
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, accountA.scope),
+						webView: { viewKey: "web-view-a", scope: accountA.scope },
+					},
+					accountA.scope,
+				),
+			);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(true);
+
+			// Start an in-flight AI transcription call and make a dirty local timeline edit.
+			const audioAsset = guestEditor.media
+				.getAssets()
+				.find((asset) => asset.type === "audio")!;
+			const inFlightTranscribe = transcribeTimeline(
+				accountA.scope,
+				audioAsset.file,
+				"auto",
+				accountA.scope.signal,
+			);
+			await uploadStartedPromise;
+			guestEditor.save.markDirty();
+
+			// Revocation while in guest workspace: aborts AI, clears Nimi runtime refs,
+			// but keeps local guest editor mounted and dirty edits intact!
+			accountA.controller.abort();
+			await expect(inFlightTranscribe).rejects.toThrow();
+
+			const afterRevokeHtml = render({
+				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+				revoked: true,
+			});
+			expect(afterRevokeHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(afterRevokeHtml).toContain('data-guest="true"');
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(guestEditor.project.getActiveOrNull()?.metadata.id).toBe(
+				GUEST_SAMPLE_PROJECT_ID,
+			);
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(latestWorkspaceCtx!.connectedScope).toBeNull();
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(false);
+
+			// Local guest edits still save cleanly after revocation.
+			await guestEditor.save.flush();
+			expect(guestEditor.save.getIsDirty()).toBe(false);
+
+			// Reconnect and then sign out manually while still in guest workspace:
+			// local guest editor remains alive with Nimi scope cleared.
+			const accountB = createMockNimiScope("web-acct-b-signout");
+			const identityB = {
+				status: "signed-in" as const,
+				user: { displayName: "Bob", handle: "@bob", avatarUrl: null },
+				viewKey: "identity-b",
+				signal: new AbortController().signal,
+			};
+			render(
+				makeShellState(
+					{
+						...makeSnapshot(identityB, accountB.scope),
+						webView: { viewKey: "web-view-b", scope: accountB.scope },
+					},
+					accountB.scope,
+				),
+			);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(latestWorkspaceCtx!.connectedScope).toBe(accountB.scope);
+
+			accountB.controller.abort();
+			const afterSignOutHtml = render(
+				makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
+			);
+			expect(afterSignOutHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(latestWorkspaceCtx!.connectedScope).toBeNull();
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(false);
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("explicit Save copy to My Projects copies timeline, captions & media cleanly, switches into it, and rolls back on failure without harming guest draft", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:copy-test-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(_snapshot, { revoked }) => (
+								<div data-waiting="true" data-revoked={String(revoked)} />
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// 1. Open guest sample project, edit caption, insert an extra AI caption track (leave dirty!).
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			const originalAudioAsset = guestEditor.media
+				.getAssets()
+				.find((asset) => asset.type === "audio")!;
+			const originalAudioBytes = new Uint8Array(
+				await originalAudioAsset.file.arrayBuffer(),
+			);
+
+			installMockMeasurementDocument();
+			insertCaptionChunksAsTextTrack({
+				editor: guestEditor,
+				captions: [{ text: "Saved AI subtitle line", startTime: 0.2, duration: 1.5 }],
+			});
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+
+			// Sign in with Account A -> stays in guest editor.
+			const accountA = createMockNimiScope("web-acct-a-copy");
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			const signedInState = makeShellState(
+				{
+					...makeSnapshot(identityA, accountA.scope),
+					webView: { viewKey: "web-view-a", scope: accountA.scope },
+				},
+				accountA.scope,
+			);
+			render(signedInState);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+
+			// 2. Simulate failure on 2nd media asset write: must roll back partial writes
+			//    in personal storage and keep guest editor + guest copy 100% intact!
+			let assetWriteAttempts = 0;
+			accountA.writeAssetHook = async () => {
+				assetWriteAttempts += 1;
+				if (assetWriteAttempts === 2) {
+					throw new Error("Simulated personal storage write failure");
+				}
+			};
+			const failedCopy = await latestWorkspaceCtx!.saveGuestProjectCopyToPersonal();
+			expect(failedCopy).toBeNull();
+			expect(accountA.jsonFiles.size).toBe(0);
+			expect(accountA.assetFiles.size).toBe(0);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(guestEditor.project.getActiveOrNull()?.metadata.id).toBe(
+				GUEST_SAMPLE_PROJECT_ID,
+			);
+
+			// 3. Aborted scope direct copy check fails with NimiStorageAbortedError without touching guest.
+			const abortedAccount = createMockNimiScope("web-acct-aborted-copy");
+			abortedAccount.controller.abort();
+			await expect(
+				copyGuestProjectToNimiScope({
+					scope: abortedAccount.scope,
+					projectId: GUEST_SAMPLE_PROJECT_ID,
+					editor: guestEditor,
+				}),
+			).rejects.toBeInstanceOf(NimiStorageAbortedError);
+			expect(storageService.isGuestMode()).toBe(true);
+
+			// 4. Clear failure hook -> explicit "Save copy to My Projects" succeeds!
+			accountA.writeAssetHook = undefined;
+			const copied = await latestWorkspaceCtx!.saveGuestProjectCopyToPersonal();
+			expect(copied).not.toBeNull();
+			expect(isGuestProjectId(copied!.projectId)).toBe(false);
+			expect(copied!.projectName).toBe("Sample Cut");
+			expect(copied!.copiedMediaCount).toBe(3);
+
+			// Re-render gate (mirrors React re-render triggered by requestPersonalWorkspaceSwitch):
+			const personalHtml = render(signedInState);
+			expect(personalHtml).toContain('data-key="web-view-a"');
+			expect(personalHtml).toContain('data-guest="false"');
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBe(accountA.scope);
+			const personalEditor = EditorCore.peekInstance()!;
+			expect(personalEditor).not.toBe(guestEditor);
+			// Hash routes directly into the newly saved personal project!
+			expect(mockWindow.location.hash).toBe(`#/editor/${copied!.projectId}`);
+
+			// Verify full personal project fidelity (timeline, AI captions, and binary media bytes!).
+			await personalEditor.project.loadProject({ id: copied!.projectId });
+			const loadedPersonal = personalEditor.project.getActive();
+			expect(loadedPersonal.metadata.name).toBe("Sample Cut");
+			expect(loadedPersonal.scenes[0].tracks.main.elements).toHaveLength(2);
+			const personalCaptionTexts = loadedPersonal.scenes[0].tracks.overlay.flatMap(
+				(track) =>
+					track.type === "text"
+						? track.elements.map((el) => (el as TextElement).params.content)
+						: [],
+			);
+			expect(personalCaptionTexts).toContain("Saved AI subtitle line");
+
+			const personalMedia = personalEditor.media.getAssets();
+			expect(personalMedia).toHaveLength(3);
+			const copiedAudio = personalMedia.find((asset) => asset.type === "audio")!;
+			expect(new Uint8Array(await copiedAudio.file.arrayBuffer())).toEqual(
+				originalAudioBytes,
+			);
+
+			// Sign out from personal workspace -> returns cleanly to guest workspace;
+			// original guest copy is STILL intact and personal project is invisible!
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(await storageService.loadProject({ id: GUEST_SAMPLE_PROJECT_ID })).not.toBeNull();
+			expect(await storageService.loadProject({ id: copied!.projectId })).toBeNull();
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("explicit Open My Projects switches to personal /projects, OAuth reload preserves active guest edit, and cold-start authenticated enters personal workspace directly", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:switch-test-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(_snapshot, { revoked }) => (
+								<div data-waiting="true" data-revoked={String(revoked)} />
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// 1. Guest edits project -> signs in -> explicitly clicks "Open My Projects".
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+			const scene = guestEditor.scenes.getActiveScene();
+			guestEditor.timeline.updateElements({
+				updates: [
+					{
+						trackId: scene.tracks.overlay[0].id,
+						elementId: scene.tracks.overlay[0].elements[0].id,
+						patch: { params: { content: "Flushed before Open My Projects" } },
+					},
+				],
+			});
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+
+			const accountA = createMockNimiScope("web-acct-a-open-my-projects");
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			const signedInState = makeShellState(
+				{
+					...makeSnapshot(identityA, accountA.scope),
+					webView: { viewKey: "web-view-a", scope: accountA.scope },
+				},
+				accountA.scope,
+			);
+			render(signedInState);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+
+			const switched = await latestWorkspaceCtx!.openPersonalWorkspace();
+			expect(switched).toBe(true);
+			// Dirty guest edit was flushed locally BEFORE switching!
+			expect(guestEditor.save.getIsDirty()).toBe(false);
+
+			const personalHtml = render(signedInState);
+			expect(personalHtml).toContain('data-key="web-view-a"');
+			expect(personalHtml).toContain('data-guest="false"');
+			expect(mockWindow.location.hash).toBe("#/projects");
+			expect(EditorCore.peekInstance()).not.toBe(guestEditor);
+			expect(accountA.jsonFiles.size).toBe(0);
+
+			// 2. Simulate full-page Web OAuth redirect reload from an active guest edit:
+			//    fresh mountedViewKey (null), sessionStorage has active guest projectId,
+			//    and OAuth clearCallback restored #/editor/<projectId>.
+			syncEditorWorkspaceScope(null);
+			mockWindow.location.hash = `#/editor/${GUEST_SAMPLE_PROJECT_ID}`;
+			rememberActiveGuestEdit(GUEST_SAMPLE_PROJECT_ID);
+
+			const resumedGuestHtml = render(signedInState);
+			expect(resumedGuestHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(resumedGuestHtml).toContain('data-guest="true"');
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+
+			// 3. Cold-start authenticated user (fresh tab: empty sessionStorage, #/) enters personal workspace directly!
+			syncEditorWorkspaceScope(null);
+			clearActiveGuestEdit();
+			mockWindow.location.hash = "#/";
+			const coldAuthHtml = render(signedInState);
+			expect(coldAuthHtml).toContain('data-key="web-view-a"');
+			expect(coldAuthHtml).toContain('data-guest="false"');
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBe(accountA.scope);
+
+			// 4. Custom UUID guest project (not prefixed opencut-guest-): stays in guest across sign-in,
+			//    stays in guest /projects after closing project (retainedGuestWorkspace) until explicit switch,
+			//    and preserves custom UUID across OAuth redirect reload!
+			syncEditorWorkspaceScope(null);
+			mockWindow.location.hash = "#/";
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const customGuestEditor = EditorCore.peekInstance()!;
+			const customGuestId = await customGuestEditor.project.createNewProject({
+				name: "Custom Guest Cut",
+			});
+			expect(isGuestProjectId(customGuestId)).toBe(false);
+			mockWindow.location.hash = `#/editor/${customGuestId}`;
+			rememberActiveGuestEdit(customGuestId);
+
+			// Sign in mid-edit -> stays in guest editor on the custom UUID project.
+			render(signedInState);
+			expect(EditorCore.peekInstance()).toBe(customGuestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+
+			// User clicks "Exit project" -> active project closes & hash becomes #/projects,
+			// but because they signed in during a guest edit, they remain in guest /projects
+			// (seeing their local draft + "Open My Projects") instead of abruptly disappearing!
+			customGuestEditor.project.closeProject();
+			clearActiveGuestEdit(customGuestId);
+			mockWindow.location.hash = "#/projects";
+			const guestProjectsAfterExitHtml = render(signedInState);
+			expect(guestProjectsAfterExitHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(true);
+
+			// OAuth reload on the custom UUID guest project also resumes guest workspace cleanly.
+			syncEditorWorkspaceScope(null);
+			mockWindow.location.hash = `#/editor/${customGuestId}`;
+			rememberActiveGuestEdit(customGuestId);
+			const resumedCustomHtml = render(signedInState);
+			expect(resumedCustomHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(storageService.isGuestMode()).toBe(true);
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("preserves guest edit continuity across cold checking -> signed-in connecting -> connected frames on Web OAuth redirect and F5 reload for both sample and custom UUID projects", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:oauth-reload-url";
+		URL.revokeObjectURL = () => {};
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={(snapshot, { revoked }) => (
+								<div
+									data-waiting={snapshot.identity.status}
+									data-revoked={String(revoked)}
+								/>
+							)}
+						/>
+					</NimiShellProvider>,
+				);
+
+			// Scenario A: Sample guest project returning from Web OAuth redirect where
+			// query params (?code=&state=) are ALREADY stripped and hash is empty ("")
+			// before returnPath restores #/editor/... (cold state: mountedViewKey === null).
+			const oauthWindowSample = makeMockWindow("", "");
+			Object.defineProperty(globalThis, "window", {
+				configurable: true,
+				value: oauthWindowSample,
+			});
+			rememberActiveGuestEdit(GUEST_SAMPLE_PROJECT_ID);
+
+			// Frame 1: cold checking -> waiting MUST NOT wipe GUEST_EDIT_CONTINUITY_KEY!
+			const sampleFrame1 = render(
+				makeShellState(makeSnapshot({ status: "checking" }, null), null),
+			);
+			expect(sampleFrame1).toContain('data-waiting="checking"');
+			expect(readStoredActiveGuestEdit()).toBe(GUEST_SAMPLE_PROJECT_ID);
+
+			// Frame 2: signed-in + connecting (scope null) -> mounts GUEST_WORKSPACE_KEY!
+			const accountA = createMockNimiScope("web-oauth-sample-acct");
+			const identityA = {
+				status: "signed-in" as const,
+				user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+				viewKey: "identity-a",
+				signal: new AbortController().signal,
+			};
+			const sampleFrame2 = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, null),
+						runtime: { status: "connecting", stage: "connecting" },
+						webView: null,
+					},
+					null,
+				),
+			);
+			expect(sampleFrame2).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(sampleFrame2).toContain('data-guest="true"');
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(readStoredActiveGuestEdit()).toBe(GUEST_SAMPLE_PROJECT_ID);
+			const sampleGuestEditor = EditorCore.peekInstance()!;
+
+			// Frame 3: signed-in + connected (live scope) -> stays on GUEST_WORKSPACE_KEY,
+			// same EditorCore instance, zero writes to personal storage!
+			const sampleFrame3 = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, accountA.scope),
+						webView: { viewKey: "web-view-a", scope: accountA.scope },
+					},
+					accountA.scope,
+				),
+			);
+			expect(sampleFrame3).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(sampleFrame3).toContain('data-guest="true"');
+			expect(EditorCore.peekInstance()).toBe(sampleGuestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(latestWorkspaceCtx!.connectedScope).toBe(accountA.scope);
+			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(true);
+			expect(accountA.jsonFiles.size).toBe(0);
+			expect(accountA.assetFiles.size).toBe(0);
+
+			// Scenario B: Custom UUID guest project on F5 reload (#/editor/<customUuid>) AND
+			// OAuth callback reload (empty hash, no ?code=/?state=).
+			const customUuid = "550e8400-e29b-41d4-a716-446655440099";
+			expect(isGuestProjectId(customUuid)).toBe(false);
+
+			// Reset to clean cold state BEFORE persisting continuity (simulating fresh page load).
+			syncEditorWorkspaceScope(null);
+			clearActiveGuestEdit();
+			const reloadWindowCustom = makeMockWindow(`#/editor/${customUuid}`, "");
+			Object.defineProperty(globalThis, "window", {
+				configurable: true,
+				value: reloadWindowCustom,
+			});
+			rememberActiveGuestEdit(customUuid);
+
+			// Frame 1: checking -> waiting preserves customUuid continuity!
+			const customFrame1 = render(
+				makeShellState(makeSnapshot({ status: "checking" }, null), null),
+			);
+			expect(customFrame1).toContain('data-waiting="checking"');
+			expect(readStoredActiveGuestEdit()).toBe(customUuid);
+
+			// Frame 2: signed-in + connecting -> mounts GUEST_WORKSPACE_KEY!
+			const accountB = createMockNimiScope("web-oauth-custom-acct");
+			const identityB = {
+				status: "signed-in" as const,
+				user: { displayName: "Bob", handle: "@bob", avatarUrl: null },
+				viewKey: "identity-b",
+				signal: new AbortController().signal,
+			};
+			const customFrame2 = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityB, null),
+						runtime: { status: "connecting", stage: "connecting" },
+						webView: null,
+					},
+					null,
+				),
+			);
+			expect(customFrame2).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(customFrame2).toContain('data-guest="true"');
+			expect(reloadWindowCustom.location.hash).toBe(`#/editor/${customUuid}`);
+			expect(readStoredActiveGuestEdit()).toBe(customUuid);
+			const customGuestEditor = EditorCore.peekInstance()!;
+
+			// Frame 3: signed-in + connected -> stays on GUEST_WORKSPACE_KEY, zero personal storage writes!
+			const customFrame3 = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityB, accountB.scope),
+						webView: { viewKey: "web-view-b", scope: accountB.scope },
+					},
+					accountB.scope,
+				),
+			);
+			expect(customFrame3).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(customFrame3).toContain('data-guest="true"');
+			expect(EditorCore.peekInstance()).toBe(customGuestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(reloadWindowCustom.location.hash).toBe(`#/editor/${customUuid}`);
+			expect(latestWorkspaceCtx!.connectedScope).toBe(accountB.scope);
+			expect(accountB.jsonFiles.size).toBe(0);
+			expect(accountB.assetFiles.size).toBe(0);
+
+			// Scenario C: Cold-start authenticated user (fresh tab, NO stored guest continuity)
+			// through the exact same checking -> connecting -> connected frames enters personal workspace directly!
+			syncEditorWorkspaceScope(null);
+			clearActiveGuestEdit();
+			const freshAuthWindow = makeMockWindow("#/", "");
+			Object.defineProperty(globalThis, "window", {
+				configurable: true,
+				value: freshAuthWindow,
+			});
+
+			expect(
+				render(makeShellState(makeSnapshot({ status: "checking" }, null), null)),
+			).toContain('data-waiting="checking"');
+			expect(
+				render(
+					makeShellState(
+						{
+							...makeSnapshot(identityA, null),
+							runtime: { status: "connecting", stage: "connecting" },
+							webView: null,
+						},
+						null,
+					),
+				),
+			).toContain('data-waiting="signed-in"');
+			const coldAuthFrame3 = render(
+				makeShellState(
+					{
+						...makeSnapshot(identityA, accountA.scope),
+						webView: { viewKey: "web-view-a", scope: accountA.scope },
+					},
+					accountA.scope,
+				),
+			);
+			expect(coldAuthFrame3).toContain('data-key="web-view-a"');
+			expect(coldAuthFrame3).toContain('data-guest="false"');
+			expect(storageService.isGuestMode()).toBe(false);
+			expect(storageService.getNimiScope()).toBe(accountA.scope);
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
 	});
 });

@@ -8,16 +8,29 @@ import type { TProject } from "@/project/types";
 import { CURRENT_PROJECT_VERSION } from "@/services/storage/migrations";
 import { buildDefaultScene } from "@/timeline/scenes";
 
+export interface MockTranscriptionPayload {
+	readonly text: string;
+	readonly language: string;
+	readonly words: ReadonlyArray<{
+		readonly text: string;
+		readonly startSeconds: number;
+		readonly endSeconds: number;
+	}>;
+}
+
 export interface MockNimiStorageBackend {
 	readonly jsonFiles: Map<string, string>;
 	readonly assetFiles: Map<
 		string,
 		{ bytes: Uint8Array; mediaType?: string; createdAt: string; updatedAt: string }
 	>;
+	readonly uploadedAiArtifacts: Array<{ mimeType: string; bytes: Uint8Array }>;
 	readonly scope: NimiAppScope;
 	readonly controller: AbortController;
 	writeJsonHook?: (relativePath: string) => Promise<void>;
 	writeAssetHook?: (relativePath: string) => Promise<void>;
+	transcribeHook?: (signal?: AbortSignal) => Promise<void>;
+	transcriptionResult?: MockTranscriptionPayload;
 }
 
 function makeNotFoundError(message: string): Error & { reasonCode: string } {
@@ -59,13 +72,24 @@ export function createMockNimiScope(
 		string,
 		{ bytes: Uint8Array; mediaType?: string; createdAt: string; updatedAt: string }
 	>();
+	const uploadedAiArtifacts: Array<{ mimeType: string; bytes: Uint8Array }> = [];
 	const controller = new AbortController();
 
 	const backend: MockNimiStorageBackend = {
 		jsonFiles,
 		assetFiles,
+		uploadedAiArtifacts,
 		controller,
 		scope: null as unknown as NimiAppScope,
+		transcriptionResult: {
+			text: "Hello Nimi captions.",
+			language: "en",
+			words: [
+				{ text: "Hello", startSeconds: 0.1, endSeconds: 0.45 },
+				{ text: "Nimi", startSeconds: 0.5, endSeconds: 0.85 },
+				{ text: "captions", startSeconds: 0.9, endSeconds: 1.4 },
+			],
+		},
 	};
 
 	const assertNotAborted = () => {
@@ -219,11 +243,108 @@ export function createMockNimiScope(
 		},
 	});
 
+	const makeCompletedJob = (jobId: string) => {
+		const now = new Date().toISOString();
+		const transcript = backend.transcriptionResult ?? {
+			text: "Hello Nimi captions.",
+			language: "en",
+			words: [
+				{ text: "Hello", startSeconds: 0.1, endSeconds: 0.45 },
+				{ text: "Nimi", startSeconds: 0.5, endSeconds: 0.85 },
+				{ text: "captions", startSeconds: 0.9, endSeconds: 1.4 },
+			],
+		};
+		return {
+			jobId,
+			scenarioType: "speech-transcribe",
+			status: "completed",
+			submissionOutcome: "accepted",
+			stopOutcome: "completed",
+			reasonCode: "ACTION_EXECUTED",
+			reasonDetail: "",
+			createdAt: now,
+			updatedAt: now,
+			recoveryExpiresAt: null,
+			artifacts: [],
+			traceId: `trace-${jobId}`,
+			progressPercent: 100,
+			progressCurrentStep: 1,
+			progressTotalSteps: 1,
+			transcription: {
+				status: "transcribed",
+				text: transcript.text,
+				language: transcript.language,
+				words: transcript.words.map((word) => ({ ...word })),
+			},
+		};
+	};
+
+	const jobs = new Map<string, ReturnType<typeof makeCompletedJob>>();
+
+	const aiClient = {
+		artifacts: {
+			uploadStream: async ({
+				mimeType,
+				body,
+				signal,
+			}: {
+				mimeType: string;
+				body: Uint8Array;
+				signal?: AbortSignal;
+			}) => {
+				assertNotAborted();
+				signal?.throwIfAborted();
+				if (backend.transcribeHook) {
+					await backend.transcribeHook(signal);
+				}
+				assertNotAborted();
+				signal?.throwIfAborted();
+				uploadedAiArtifacts.push({ mimeType, bytes: new Uint8Array(body) });
+				return {
+					artifactId: `artifact-${uploadedAiArtifacts.length}`,
+				};
+			},
+		},
+		scenarioJobs: {
+			submit: async () => {
+				assertNotAborted();
+				const jobId = `job-${jobs.size + 1}`;
+				const job = makeCompletedJob(jobId);
+				jobs.set(jobId, job);
+				return { job };
+			},
+			get: async (jobId: string) => {
+				assertNotAborted();
+				const job = jobs.get(jobId) ?? makeCompletedJob(jobId);
+				return { job };
+			},
+			cancel: async (jobId: string) => {
+				const job = jobs.get(jobId) ?? makeCompletedJob(jobId);
+				return { job: { ...job, status: "canceled" } };
+			},
+			subscribe: async (jobId: string) => {
+				const job = jobs.get(jobId) ?? makeCompletedJob(jobId);
+				return {
+					async cancel() {},
+					async *[Symbol.asyncIterator]() {
+						yield {
+							type: "completed",
+							sequence: "1",
+							timestamp: new Date().toISOString(),
+							job,
+						};
+					},
+				};
+			},
+		},
+	};
+
 	const { reveal: _omitReveal, ...portableAssets } = assetsClient;
 	const scope = {
 		viewKey,
 		signal: controller.signal,
 		client: {
+			ai: aiClient,
 			storage: {
 				...jsonClient,
 				assets: portableAssets,

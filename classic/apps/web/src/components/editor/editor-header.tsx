@@ -6,6 +6,7 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { RenameProjectDialog } from "@/project/components/rename-project-dialog";
@@ -13,11 +14,17 @@ import { DeleteProjectDialog } from "@/project/components/delete-project-dialog"
 import { useNavigate } from "react-router-dom";
 import { ExportButton } from "./export-button";
 import { useOpenCutTheme } from "@/nimi/shell-context";
+import { useOpenCutWorkspace } from "@/nimi/workspace-scope";
 import { ThemeToggle } from "../theme-toggle";
 import { DEFAULT_LOGO_URL } from "@/site/brand";
 import { toast } from "sonner";
 import { useEditor } from "@/editor/use-editor";
-import { CommandIcon, Logout05Icon } from "@hugeicons/core-free-icons";
+import {
+	CloudUploadIcon,
+	CommandIcon,
+	GridViewIcon,
+	Logout05Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ShortcutsDialog } from "@/actions/components/shortcuts-dialog";
 import { cn } from "@/utils/ui";
@@ -50,6 +57,12 @@ function ProjectDropdown() {
 	const navigate = useNavigate();
 	const editor = useEditor();
 	const activeProject = useEditor((e) => e.project.getActive());
+	const {
+		canTransferOrSwitchToPersonal,
+		isCopyingToPersonal,
+		openPersonalWorkspace,
+		saveGuestProjectCopyToPersonal,
+	} = useOpenCutWorkspace();
 
 	const handleExit = async () => {
 		if (isExiting) return;
@@ -120,10 +133,10 @@ function ProjectDropdown() {
 						/>
 					</Button>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start" className="z-100 w-44">
+				<DropdownMenuContent align="start" className="z-100 min-w-44">
 					<DropdownMenuItem
 						onClick={handleExit}
-						disabled={isExiting}
+						disabled={isExiting || isCopyingToPersonal}
 						icon={<HugeiconsIcon icon={Logout05Icon} />}
 					>
 						Exit project
@@ -136,6 +149,27 @@ function ProjectDropdown() {
 						Shortcuts
 					</DropdownMenuItem>
 
+					{canTransferOrSwitchToPersonal && (
+						<>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								onClick={() => void saveGuestProjectCopyToPersonal()}
+								disabled={isCopyingToPersonal || isExiting}
+								icon={<HugeiconsIcon icon={CloudUploadIcon} />}
+							>
+								{isCopyingToPersonal
+									? "Saving copy…"
+									: "Save copy to My Projects"}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								onClick={() => void openPersonalWorkspace()}
+								disabled={isCopyingToPersonal || isExiting}
+								icon={<HugeiconsIcon icon={GridViewIcon} />}
+							>
+								Open My Projects
+							</DropdownMenuItem>
+						</>
+					)}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			<RenameProjectDialog

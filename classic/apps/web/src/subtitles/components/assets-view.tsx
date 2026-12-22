@@ -19,8 +19,10 @@ import type {
 import {
 	isNimiConnectionRequiredResult,
 	requireNimiRuntime,
+	type NimiAppScope,
 } from "@nimiplatform/app-shell";
 import { transcribeTimeline } from "@/services/transcription/service";
+import { storageService } from "@/services/storage/service";
 import { useNimiShellState } from "@/nimi/shell-context";
 import { insertCaptionChunksAsTextTrack } from "@/subtitles/insert";
 import { parseSubtitleFile } from "@/subtitles/parse";
@@ -95,7 +97,12 @@ export function Captions() {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const editor = useEditor();
 
-	const { shell } = useNimiShellState();
+	const {
+		shell,
+		scope: liveScope,
+		snapshot,
+		revoked = false,
+	} = useNimiShellState();
 	const needsModel = processing.status === "idle" && processing.modelIssue;
 	useEffect(() => {
 		if (!needsModel || !shell) return;
@@ -105,9 +112,52 @@ export function Captions() {
 		shell.addEventListener("nimi:slot-change", onSlotChange);
 		return () => shell.removeEventListener("nimi:slot-change", onSlotChange);
 	}, [shell, needsModel]);
+	const mountedRef = useRef(true);
+	const unmountControllerRef = useRef<AbortController | null>(null);
 	const request = useRef<AbortController | null>(null);
+	const requestScope = useRef<NimiAppScope | null>(null);
+	const requestAbortReason = useRef<"user" | "session" | null>(null);
+	const observedRequestScopeMatched = useRef(false);
 	const requestingRuntime = useRef(false);
-	useEffect(() => () => request.current?.abort(), []);
+	useEffect(() => {
+		const activeRequest = request.current;
+		const boundScope = requestScope.current;
+		if (!activeRequest || !boundScope) return;
+		if (liveScope === boundScope) {
+			observedRequestScopeMatched.current = true;
+		}
+		const sessionRevoked = revoked || snapshot.pendingRevocation;
+		const sessionSignedOut =
+			snapshot.identity.status === "signed-out" ||
+			snapshot.identity.status === "unavailable";
+		const scopeReplacedOrCleared =
+			boundScope.signal.aborted ||
+			(liveScope !== null && liveScope !== boundScope) ||
+			(observedRequestScopeMatched.current && liveScope !== boundScope);
+		if (sessionRevoked || sessionSignedOut || scopeReplacedOrCleared) {
+			requestAbortReason.current = "session";
+			activeRequest.abort();
+		}
+	}, [
+		liveScope,
+		revoked,
+		snapshot.identity.status,
+		snapshot.pendingRevocation,
+	]);
+	useEffect(() => {
+		mountedRef.current = true;
+		const unmountController = new AbortController();
+		unmountControllerRef.current = unmountController;
+		return () => {
+			mountedRef.current = false;
+			unmountController.abort();
+			request.current?.abort();
+			request.current = null;
+			requestScope.current = null;
+			requestAbortReason.current = null;
+			observedRequestScopeMatched.current = false;
+		};
+	}, []);
 	const isProcessing = processing.status === "processing";
 
 	const activeDiagnostics = useEditor((e) =>
@@ -124,24 +174,46 @@ export function Captions() {
 	};
 
 	const handleGenerateTranscript = async () => {
-		if (request.current || requestingRuntime.current) return;
+		if (request.current || requestingRuntime.current || !mountedRef.current) return;
+		if (!unmountControllerRef.current) {
+			unmountControllerRef.current = new AbortController();
+		}
+		const unmountSignal = unmountControllerRef.current.signal;
 		requestingRuntime.current = true;
 		let runtimeGuard: Awaited<ReturnType<typeof requireNimiRuntime>>;
 		try {
+			if (storageService.isGuestMode() && editor.save.getIsDirty()) {
+				try {
+					await editor.save.flush();
+				} catch (error) {
+					console.error("Failed to flush local guest edits before AI captions:", error);
+				}
+			}
+			if (!mountedRef.current || unmountSignal.aborted) {
+				return;
+			}
 			runtimeGuard = await requireNimiRuntime({
 				feature: "AI Captions",
 				action: "ai",
 				slotId: "transcribe",
+				signal: unmountSignal,
 			});
 		} catch (error) {
-			requestingRuntime.current = false;
+			if (!mountedRef.current || unmountSignal.aborted) {
+				return;
+			}
 			dispatch({
 				type: "fail",
 				error: error instanceof Error ? error.message : "Unable to connect to Nimi.",
 			});
 			return;
+		} finally {
+			requestingRuntime.current = false;
 		}
-		requestingRuntime.current = false;
+
+		if (!mountedRef.current || unmountSignal.aborted) {
+			return;
+		}
 
 		if (!runtimeGuard.ok) {
 			if (isNimiConnectionRequiredResult(runtimeGuard) && runtimeGuard.prompted) {
@@ -158,11 +230,28 @@ export function Captions() {
 		}
 
 		const scope = runtimeGuard.scope;
+		const activeScene = editor.scenes.getActiveSceneOrNull();
+		const activeProject = editor.project.getActiveOrNull();
+		if (!activeScene || !activeProject) {
+			dispatch({
+				type: "fail",
+				error: "No active project or scene to transcribe.",
+			});
+			return;
+		}
+
 		const controller = new AbortController();
 		request.current = controller;
-		const signal = AbortSignal.any([scope.signal, controller.signal]);
-		const scene = editor.scenes.getActiveScene();
-		const projectId = editor.project.getActive().metadata.id;
+		requestScope.current = scope;
+		requestAbortReason.current = null;
+		observedRequestScopeMatched.current = liveScope === scope;
+		const signal = AbortSignal.any([
+			scope.signal,
+			controller.signal,
+			unmountSignal,
+		]);
+		const scene = activeScene;
+		const projectId = activeProject.metadata.id;
 		dispatch({ type: "start", step: "Extracting audio..." });
 		try {
 			const audioBlob = await extractTimelineAudio({
@@ -172,9 +261,11 @@ export function Captions() {
 			});
 
 			signal.throwIfAborted();
+			if (!mountedRef.current) return;
 			dispatch({ type: "update_step", step: "Transcribing…" });
 			const captionChunks = await transcribeTimeline(scope, audioBlob, selectedLanguage, signal);
 			signal.throwIfAborted();
+			if (!mountedRef.current) return;
 			if (editor.project.getActiveOrNull()?.metadata.id !== projectId || editor.scenes.getActiveSceneOrNull()?.id !== scene.id) {
 				throw new Error("The active project or scene changed. Generate captions again.");
 			}
@@ -185,10 +276,17 @@ export function Captions() {
 
 			dispatch({ type: "succeed", warnings: [] });
 		} catch (error) {
+			if (!mountedRef.current || unmountSignal.aborted) {
+				return;
+			}
 			if (signal.aborted) {
-				dispatch({ type: "fail", error: controller.signal.aborted
-					? "Transcription cancelled."
-					: "The Nimi connection ended. Reconnect to generate captions." });
+				dispatch({
+					type: "fail",
+					error:
+						requestAbortReason.current === "user"
+							? "Transcription cancelled."
+							: "The Nimi connection ended. Reconnect to generate captions.",
+				});
 				return;
 			}
 
@@ -204,6 +302,9 @@ export function Captions() {
 			});
 		} finally {
 			request.current = null;
+			requestScope.current = null;
+			requestAbortReason.current = null;
+			observedRequestScopeMatched.current = false;
 		}
 	};
 
@@ -367,7 +468,17 @@ export function Captions() {
 						{isProcessing && <Spinner className="mr-1" />}
 						{isProcessing ? processing.step : "Generate AI captions"}
 					</Button>
-					{isProcessing && request.current && <Button onClick={() => request.current?.abort()} variant="outline">Cancel transcription</Button>}
+					{isProcessing && request.current && (
+						<Button
+							onClick={() => {
+								requestAbortReason.current = "user";
+								request.current?.abort();
+							}}
+							variant="outline"
+						>
+							Cancel transcription
+						</Button>
+					)}
 					{error && (
 						<div role="alert" className="bg-destructive/10 border-destructive/20 rounded-md border p-3">
 							<p className="text-destructive text-sm">

@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import {
 	Calendar04Icon,
+	CloudUploadIcon,
 	GridViewIcon,
 	LeftToRightListDashIcon,
 	PlusSignIcon,
@@ -65,6 +66,7 @@ import { DeleteProjectDialog } from "@/project/components/delete-project-dialog"
 import { ProjectInfoDialog } from "@/project/components/project-info-dialog";
 import { RenameProjectDialog } from "@/project/components/rename-project-dialog";
 import { createGuestSampleProject } from "@/nimi/guest-sample";
+import { useOpenCutWorkspace } from "@/nimi/workspace-scope";
 import { storageService } from "@/services/storage/service";
 import { cn } from "@/utils/ui";
 const formatProjectDuration = ({
@@ -138,6 +140,11 @@ export default function ProjectsPage() {
 
 function ProjectsHeader() {
 	const { viewMode, isHydrated, setViewMode } = useProjectsStore();
+	const {
+		canTransferOrSwitchToPersonal,
+		isCopyingToPersonal,
+		openPersonalWorkspace,
+	} = useOpenCutWorkspace();
 
 	return (
 		<header className="sticky top-0 z-20 px-8 bg-background flex flex-col gap-2">
@@ -183,6 +190,17 @@ function ProjectsHeader() {
 
 				<div className="flex items-center gap-3 md:gap-4">
 					<SearchBar className="hidden md:block" />
+					{canTransferOrSwitchToPersonal && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={isCopyingToPersonal}
+							onClick={() => void openPersonalWorkspace()}
+						>
+							Open My Projects
+						</Button>
+					)}
 					<NewProjectButton />
 				</div>
 			</div>
@@ -547,6 +565,11 @@ function ProjectItem({
 	const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
 	const [isInfoDialogOpen, setIsInfoDialogOpen] = useState(false);
 	const editor = useEditor();
+	const {
+		canTransferOrSwitchToPersonal,
+		isCopyingToPersonal,
+		saveGuestProjectCopyToPersonal,
+	} = useOpenCutWorkspace();
 	const durationLabel = formatProjectDuration({ duration: project.duration });
 	const isMultiSelect = selectedProjectCount > 1;
 	const isGridView = viewMode === "grid";
@@ -554,6 +577,9 @@ function ProjectItem({
 	const handleRename = () => setIsRenameDialogOpen(true);
 	const handleDuplicate = async () => {
 		await duplicateProjects({ editor, ids: [project.id] });
+	};
+	const handleSaveCopyToPersonal = () => {
+		void saveGuestProjectCopyToPersonal({ projectId: project.id });
 	};
 	const handleDeleteClick = () => setIsDeleteDialogOpen(true);
 	const handleInfoClick = () => setIsInfoDialogOpen(true);
@@ -676,6 +702,10 @@ function ProjectItem({
 					onDuplicateClick={handleDuplicate}
 					onDeleteClick={handleDeleteClick}
 					onInfoClick={handleInfoClick}
+					onSaveCopyToPersonalClick={
+						canTransferOrSwitchToPersonal ? handleSaveCopyToPersonal : undefined
+					}
+					isCopyingToPersonal={isCopyingToPersonal}
 				/>
 			)}
 		</div>
@@ -717,6 +747,12 @@ function ProjectItem({
 										onDuplicateClick={handleDuplicate}
 										onDeleteClick={handleDeleteClick}
 										onInfoClick={handleInfoClick}
+										onSaveCopyToPersonalClick={
+											canTransferOrSwitchToPersonal
+												? handleSaveCopyToPersonal
+												: undefined
+										}
+										isCopyingToPersonal={isCopyingToPersonal}
 									/>
 								)}
 							</>
@@ -730,6 +766,10 @@ function ProjectItem({
 					onDuplicateClick={handleDuplicate}
 					onDeleteClick={handleDeleteClick}
 					onInfoClick={handleInfoClick}
+					onSaveCopyToPersonalClick={
+						canTransferOrSwitchToPersonal ? handleSaveCopyToPersonal : undefined
+					}
+					isCopyingToPersonal={isCopyingToPersonal}
 				/>
 			</ContextMenu>
 
@@ -764,11 +804,15 @@ function ProjectContextMenuContent({
 	onDuplicateClick,
 	onDeleteClick,
 	onInfoClick,
+	onSaveCopyToPersonalClick,
+	isCopyingToPersonal = false,
 }: {
 	onRenameClick: () => void;
 	onDuplicateClick: () => void;
 	onDeleteClick: () => void;
 	onInfoClick: () => void;
+	onSaveCopyToPersonalClick?: () => void;
+	isCopyingToPersonal?: boolean;
 }) {
 	return (
 		<ContextMenuContent>
@@ -784,6 +828,15 @@ function ProjectContextMenuContent({
 			>
 				Duplicate
 			</ContextMenuItem>
+			{onSaveCopyToPersonalClick && (
+				<ContextMenuItem
+					icon={<HugeiconsIcon icon={CloudUploadIcon} />}
+					disabled={isCopyingToPersonal}
+					onClick={onSaveCopyToPersonalClick}
+				>
+					{isCopyingToPersonal ? "Saving copy…" : "Save copy to My Projects"}
+				</ContextMenuItem>
+			)}
 			<ContextMenuItem
 				icon={<HugeiconsIcon icon={InformationCircleIcon} />}
 				onClick={onInfoClick}
@@ -810,6 +863,8 @@ function ProjectMenu({
 	onDuplicateClick,
 	onDeleteClick,
 	onInfoClick,
+	onSaveCopyToPersonalClick,
+	isCopyingToPersonal = false,
 }: {
 	isOpen: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -818,6 +873,8 @@ function ProjectMenu({
 	onDuplicateClick: () => void;
 	onDeleteClick: () => void;
 	onInfoClick: () => void;
+	onSaveCopyToPersonalClick?: () => void;
+	isCopyingToPersonal?: boolean;
 }) {
 	const handleMenuClick = ({
 		event,
@@ -860,6 +917,11 @@ function ProjectMenu({
 		onOpenChange(false);
 	};
 
+	const handleSaveCopyToPersonalClick = () => {
+		onSaveCopyToPersonalClick?.();
+		onOpenChange(false);
+	};
+
 	const isGrid = variant === "grid";
 
 	return (
@@ -893,7 +955,7 @@ function ProjectMenu({
 					/>
 				</Button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent className="w-48" align="end">
+			<DropdownMenuContent className="min-w-48" align="end">
 				<DropdownMenuItem onClick={handleRename}>
 					<HugeiconsIcon icon={Edit03Icon} />
 					Rename
@@ -902,6 +964,17 @@ function ProjectMenu({
 					<HugeiconsIcon icon={Copy01Icon} />
 					Duplicate
 				</DropdownMenuItem>
+				{onSaveCopyToPersonalClick && (
+					<DropdownMenuItem
+						disabled={isCopyingToPersonal}
+						onClick={handleSaveCopyToPersonalClick}
+					>
+						<HugeiconsIcon icon={CloudUploadIcon} />
+						{isCopyingToPersonal
+							? "Saving copy…"
+							: "Save copy to My Projects"}
+					</DropdownMenuItem>
+				)}
 				<DropdownMenuItem onClick={handleInfoClick}>
 					<HugeiconsIcon icon={InformationCircleIcon} />
 					Info

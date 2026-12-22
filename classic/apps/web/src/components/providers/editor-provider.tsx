@@ -15,7 +15,11 @@ import {
 	isGpuAvailable,
 } from "@/services/renderer/gpu-renderer";
 import { storageService } from "@/services/storage/service";
-import { isGuestProjectId } from "@/nimi/workspace-scope";
+import {
+	clearActiveGuestEdit,
+	isGuestProjectId,
+	rememberActiveGuestEdit,
+} from "@/nimi/workspace-scope";
 
 interface EditorProviderProps {
 	projectId: string;
@@ -32,6 +36,14 @@ export function EditorProvider({ projectId, children }: EditorProviderProps) {
 	useEffect(() => {
 		setLoadingProject(isLoading);
 	}, [isLoading, setLoadingProject]);
+
+	useEffect(() => {
+		if (!storageService.isGuestMode()) return;
+		rememberActiveGuestEdit(projectId);
+		return () => {
+			clearActiveGuestEdit(projectId);
+		};
+	}, [projectId]);
 
 	useEffect(() => {
 		let cancelled = false;

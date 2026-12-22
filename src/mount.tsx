@@ -9,12 +9,14 @@ import { ensureGuestEntryProject } from '@/nimi/guest-sample';
 import { NimiShellProvider, OpenCutThemeProvider } from '@/nimi/shell-context';
 import {
   OpenCutWorkspaceGate,
+  readStoredActiveGuestEdit,
   resolveAuthorizedScope,
   resolveWorkspaceTarget,
   syncEditorWorkspaceScope,
   syncEditorWorkspaceTarget,
   teardownActiveEditorCore,
 } from '@/nimi/workspace-scope';
+import { storageService } from '@/services/storage/service';
 import Projects from '@/app/projects/page';
 import Editor from '@/app/editor/[project_id]/page';
 import '@/app/globals.css';
@@ -32,7 +34,14 @@ function GuestWorkspaceEntry() {
 
   useEffect(() => {
     let cancelled = false;
-    void ensureGuestEntryProject()
+    const storedGuestEditId = readStoredActiveGuestEdit();
+    const resolveEntryProject = storedGuestEditId
+      ? storageService
+          .loadProject({ id: storedGuestEditId })
+          .then((found) => (found ? storedGuestEditId : ensureGuestEntryProject()))
+          .catch(() => ensureGuestEntryProject())
+      : ensureGuestEntryProject();
+    void resolveEntryProject
       .then((projectId) => {
         if (cancelled) return;
         navigate(projectId ? `/editor/${projectId}` : '/projects', { replace: true });
