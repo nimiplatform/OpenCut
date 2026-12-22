@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "sonner";
 import type {
 	NimiAppScope,
 	NimiAppSessionSnapshot,
 } from "@nimiplatform/app-shell";
 import { EditorCore } from "@/core";
+import { SaveManager } from "@/core/managers/save-manager";
 import { ensureGuestEntryProject } from "@/nimi/guest-sample";
 import { copyGuestProjectToNimiScope } from "@/nimi/guest-project-transfer";
 import { NimiShellProvider, type NimiShellState } from "@/nimi/shell-context";
@@ -954,7 +956,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		}
 	});
 
-	test("explicit Save copy to My Projects copies timeline, captions & media cleanly, switches into it, and rolls back on failure without harming guest draft", async () => {
+	test("explicit Save copy to My Projects copies timeline, captions & media cleanly, keeps guest editor mounted until explicit switch, and rolls back on failure without harming guest draft", async () => {
 		const originalIndexedDB = globalThis.indexedDB;
 		globalThis.indexedDB = undefined as unknown as IDBFactory;
 		URL.createObjectURL = () => "blob:copy-test-url";
@@ -1067,13 +1069,29 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			).rejects.toBeInstanceOf(NimiStorageAbortedError);
 			expect(storageService.isGuestMode()).toBe(true);
 
-			// 4. Clear failure hook -> explicit "Save copy to My Projects" succeeds!
+			// 4. Clear failure hook -> explicit "Save copy to My Projects" succeeds
+			//    and keeps the current guest editor mounted (never auto-tearing down EditorCore)!
 			accountA.writeAssetHook = undefined;
 			const copied = await latestWorkspaceCtx!.saveGuestProjectCopyToPersonal();
 			expect(copied).not.toBeNull();
 			expect(isGuestProjectId(copied!.projectId)).toBe(false);
 			expect(copied!.projectName).toBe("Sample Cut");
 			expect(copied!.copiedMediaCount).toBe(3);
+			expect(copied!.editedDuringCopy).toBe(false);
+
+			// Re-rendering without explicit switch keeps the guest editor alive & intact.
+			const stayedGuestHtml = render(signedInState);
+			expect(stayedGuestHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(stayedGuestHtml).toContain('data-guest="true"');
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+
+			// 5. Explicit switch to the saved copy (matching toast "Open in My Projects" action):
+			const openedCopy = await latestWorkspaceCtx!.openPersonalWorkspace({
+				projectId: copied!.projectId,
+			});
+			expect(openedCopy).toBe(true);
 
 			// Re-render gate (mirrors React re-render triggered by requestPersonalWorkspaceSwitch):
 			const personalHtml = render(signedInState);
@@ -1112,6 +1130,285 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(storageService.isGuestMode()).toBe(true);
 			expect(await storageService.loadProject({ id: GUEST_SAMPLE_PROJECT_ID })).not.toBeNull();
 			expect(await storageService.loadProject({ id: copied!.projectId })).toBeNull();
+		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("openPersonalWorkspace refuses to leave guest workspace when flushing dirty edits fails", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		const originalSaveProject = storageService.saveProject.bind(storageService);
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:flush-fail-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={() => <div data-waiting="true" />}
+						/>
+					</NimiShellProvider>,
+				);
+
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			const scene = guestEditor.scenes.getActiveScene();
+			guestEditor.timeline.updateElements({
+				updates: [
+					{
+						trackId: scene.tracks.overlay[0].id,
+						elementId: scene.tracks.overlay[0].elements[0].id,
+						patch: { params: { content: "Unsaved edit protected on flush error" } },
+					},
+				],
+			});
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+
+			const accountA = createMockNimiScope("web-acct-a-flush-fail");
+			const signedInState = makeShellState(
+				{
+					...makeSnapshot(
+						{
+							status: "signed-in",
+							user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+							viewKey: "identity-a",
+							signal: new AbortController().signal,
+						},
+						accountA.scope,
+					),
+					webView: { viewKey: "web-view-a", scope: accountA.scope },
+				},
+				accountA.scope,
+			);
+			render(signedInState);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+
+			// 1. Underlying storageService.saveProject failure keeps SaveManager dirty and blocks switch.
+			storageService.saveProject = async () => {
+				throw new Error("Simulated local guest storage failure");
+			};
+			expect(await latestWorkspaceCtx!.openPersonalWorkspace()).toBe(false);
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+			expect(render(signedInState)).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+
+			// 2. Direct flush() throw also blocks switch and keeps guest editor mounted.
+			storageService.saveProject = originalSaveProject;
+			const originalFlush = guestEditor.save.flush.bind(guestEditor.save);
+			guestEditor.save.flush = async () => {
+				throw new Error("Simulated flush throw");
+			};
+			expect(await latestWorkspaceCtx!.openPersonalWorkspace()).toBe(false);
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+			expect(render(signedInState)).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+
+			// 3. Once flush works again, openPersonalWorkspace flushes locally and switches cleanly.
+			guestEditor.save.flush = originalFlush;
+			expect(await latestWorkspaceCtx!.openPersonalWorkspace()).toBe(true);
+			expect(guestEditor.save.getIsDirty()).toBe(false);
+			const persistedGuest = await storageService.loadProject({
+				id: GUEST_SAMPLE_PROJECT_ID,
+			});
+			const persistedText = (
+				persistedGuest!.project.scenes[0].tracks.overlay[0]
+					.elements[0] as TextElement
+			).params.content;
+			expect(persistedText).toBe("Unsaved edit protected on flush error");
+			expect(render(signedInState)).toContain('data-key="web-view-a"');
+			expect(storageService.isGuestMode()).toBe(false);
+		} finally {
+			storageService.saveProject = originalSaveProject;
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("saveGuestProjectCopyToPersonal preserves concurrent mid-copy timeline edits without tearing down guest EditorCore", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:mid-copy-edit-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={() => <div data-waiting="true" />}
+						/>
+					</NimiShellProvider>,
+				);
+
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			const scene = guestEditor.scenes.getActiveScene();
+			const captionTrackId = scene.tracks.overlay[0].id;
+			const captionElementId = scene.tracks.overlay[0].elements[0].id;
+			guestEditor.timeline.updateElements({
+				updates: [
+					{
+						trackId: captionTrackId,
+						elementId: captionElementId,
+						patch: { params: { content: "Pre-copy snapshot caption" } },
+					},
+				],
+			});
+
+			const accountA = createMockNimiScope("web-acct-a-mid-copy-edit");
+			const signedInState = makeShellState(
+				{
+					...makeSnapshot(
+						{
+							status: "signed-in",
+							user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+							viewKey: "identity-a",
+							signal: new AbortController().signal,
+						},
+						accountA.scope,
+					),
+					webView: { viewKey: "web-view-a", scope: accountA.scope },
+				},
+				accountA.scope,
+			);
+			render(signedInState);
+
+			let signalWriteStarted!: () => void;
+			let releaseWrite!: () => void;
+			const writeStarted = new Promise<void>((resolve) => {
+				signalWriteStarted = resolve;
+			});
+			let pausedOnce = false;
+			accountA.writeAssetHook = () => {
+				if (pausedOnce) return Promise.resolve();
+				pausedOnce = true;
+				return new Promise<void>((resolve) => {
+					releaseWrite = resolve;
+					signalWriteStarted();
+				});
+			};
+
+			const copyPromise = latestWorkspaceCtx!.saveGuestProjectCopyToPersonal();
+			await writeStarted;
+
+			// User keeps editing the guest timeline while media copy is in flight!
+			guestEditor.timeline.updateElements({
+				updates: [
+					{
+						trackId: captionTrackId,
+						elementId: captionElementId,
+						patch: { params: { content: "Mid-copy edit that must survive" } },
+					},
+				],
+			});
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+
+			releaseWrite();
+			const copied = await copyPromise;
+			expect(copied).not.toBeNull();
+			expect(copied!.editedDuringCopy).toBe(true);
+
+			// Guest EditorCore stays mounted with mid-copy edits intact and still dirty/unsaved (never discarded!).
+			expect(render(signedInState)).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+			expect(guestEditor.save.getIsDirty()).toBe(true);
+			const liveCaption = (
+				guestEditor.scenes.getActiveScene().tracks.overlay[0]
+					.elements[0] as TextElement
+			).params.content;
+			expect(liveCaption).toBe("Mid-copy edit that must survive");
+
+			// Explicit openPersonalWorkspace flushes the mid-copy edit to local guest storage before switching!
+			expect(
+				await latestWorkspaceCtx!.openPersonalWorkspace({
+					projectId: copied!.projectId,
+				}),
+			).toBe(true);
+			expect(guestEditor.save.getIsDirty()).toBe(false);
+			const savedGuest = await storageService.loadProject({
+				id: GUEST_SAMPLE_PROJECT_ID,
+			});
+			expect(
+				(
+					savedGuest!.project.scenes[0].tracks.overlay[0]
+						.elements[0] as TextElement
+				).params.content,
+			).toBe("Mid-copy edit that must survive");
+
+			// Personal workspace opens the saved copy cleanly with the pre-copy snapshot.
+			expect(render(signedInState)).toContain('data-key="web-view-a"');
+			expect(mockWindow.location.hash).toBe(`#/editor/${copied!.projectId}`);
+			const personalEditor = EditorCore.peekInstance()!;
+			await personalEditor.project.loadProject({ id: copied!.projectId });
+			expect(
+				(
+					personalEditor.project.getActive().scenes[0].tracks.overlay[0]
+						.elements[0] as TextElement
+				).params.content,
+			).toBe("Pre-copy snapshot caption");
 		} finally {
 			globalThis.indexedDB = originalIndexedDB;
 		}
@@ -1479,6 +1776,259 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(storageService.isGuestMode()).toBe(false);
 			expect(storageService.getNimiScope()).toBe(accountA.scope);
 		} finally {
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("SaveManager.flush() coalesces concurrent calls when idle or during autosave and recovers from sync throws", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+
+		let saveManager: SaveManager | null = null;
+		try {
+			syncEditorWorkspaceScope(null, GUEST_WORKSPACE_KEY);
+			const editor = EditorCore.getInstance();
+			await ensureGuestEntryProject();
+			await editor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			saveManager = new SaveManager({ editor, debounceMs: 5 });
+
+			let saveCalls = 0;
+			let gate: {
+				started: Promise<void>;
+				done: Promise<void>;
+				resolveStart: () => void;
+			} | null = null;
+			const armGate = () => {
+				let resolveStart!: () => void;
+				let release!: () => void;
+				const started = new Promise<void>((resolve) => {
+					resolveStart = resolve;
+				});
+				const done = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				gate = { started, done, resolveStart };
+				return { started, release };
+			};
+
+			const origSaveCurrent = editor.project.saveCurrentProject.bind(
+				editor.project,
+			);
+			let syncThrowOnce = false;
+			editor.project.saveCurrentProject = (() => {
+				if (syncThrowOnce) {
+					syncThrowOnce = false;
+					throw new Error("Simulated synchronous saveCurrentProject throw");
+				}
+				saveCalls += 1;
+				const activeGate = gate;
+				if (!activeGate) {
+					return origSaveCurrent();
+				}
+				gate = null;
+				return (async () => {
+					activeGate.resolveStart();
+					await activeGate.done;
+					return origSaveCurrent();
+				})();
+			}) as typeof editor.project.saveCurrentProject;
+
+			// 1. Concurrent flush() when idle -> only 1 save runs, both settle with isDirty === false.
+			const gate1 = armGate();
+			const idleP1 = saveManager.flush();
+			const idleP2 = saveManager.flush();
+			await gate1.started;
+			expect(saveCalls).toBe(1);
+			gate1.release();
+			await Promise.all([idleP1, idleP2]);
+			expect(saveCalls).toBe(1);
+			expect(saveManager.getIsDirty()).toBe(false);
+
+			// 2. Autosave in flight (no mid-save edit) + 2 concurrent flush() calls -> wait for autosave only.
+			saveCalls = 0;
+			const gateAutoClean = armGate();
+			saveManager.markDirty();
+			await gateAutoClean.started;
+			let cleanP2Settled = false;
+			let cleanP3Settled = false;
+			const cleanP2 = saveManager.flush().then(() => {
+				cleanP2Settled = true;
+			});
+			const cleanP3 = saveManager.flush().then(() => {
+				cleanP3Settled = true;
+			});
+			await Promise.resolve();
+			expect(cleanP2Settled).toBe(false);
+			expect(cleanP3Settled).toBe(false);
+			gateAutoClean.release();
+			await Promise.all([cleanP2, cleanP3]);
+			expect(saveCalls).toBe(1);
+			expect(saveManager.getIsDirty()).toBe(false);
+
+			// 3. Autosave in flight + mid-save edit + 2 concurrent flush() calls -> neither resolves until follow-up save finishes.
+			saveCalls = 0;
+			const gateRun0 = armGate();
+			saveManager.markDirty();
+			await gateRun0.started;
+			saveManager.markDirty(); // edit arrives during run0
+			let editP2Settled = false;
+			let editP3Settled = false;
+			const editP2 = saveManager.flush().then(() => {
+				editP2Settled = true;
+			});
+			const editP3 = saveManager.flush().then(() => {
+				editP3Settled = true;
+			});
+			const gateRun1 = armGate();
+			gateRun0.release();
+			await gateRun1.started;
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(saveCalls).toBe(2);
+			expect(editP2Settled).toBe(false);
+			expect(editP3Settled).toBe(false);
+			gateRun1.release();
+			await Promise.all([editP2, editP3]);
+			expect(saveCalls).toBe(2);
+			expect(saveManager.getIsDirty()).toBe(false);
+
+			// 4. Synchronous throw in saveCurrentProject does not leave activeSavePromise wedged.
+			syncThrowOnce = true;
+			await expect(saveManager.flush()).rejects.toThrow(
+				"Simulated synchronous saveCurrentProject throw",
+			);
+			expect(saveManager.getIsDirty()).toBe(true);
+			await saveManager.flush();
+			expect(saveManager.getIsDirty()).toBe(false);
+		} finally {
+			saveManager?.stop();
+			globalThis.indexedDB = originalIndexedDB;
+		}
+	});
+
+	test("stale Open in My Projects toast action refuses to switch after account changes from Alice to Bob", async () => {
+		const originalIndexedDB = globalThis.indexedDB;
+		globalThis.indexedDB = undefined as unknown as IDBFactory;
+		URL.createObjectURL = () => "blob:stale-toast-url";
+		URL.revokeObjectURL = () => {};
+		const mockWindow = makeMockWindow(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: mockWindow,
+		});
+
+		let capturedActionOnClick: (() => void) | null = null;
+		const toastSuccessSpy = spyOn(toast, "success").mockImplementation(
+			((_message: unknown, options?: { action?: { onClick?: () => void } }) => {
+				if (typeof options?.action?.onClick === "function") {
+					capturedActionOnClick = options.action.onClick;
+				}
+				return "toast-id";
+			}) as typeof toast.success,
+		);
+		const toastErrorSpy = spyOn(toast, "error").mockImplementation(
+			(() => "error-toast-id") as typeof toast.error,
+		);
+
+		try {
+			let latestWorkspaceCtx: OpenCutWorkspaceContextValue | null = null;
+			function FakeWorkspace({
+				workspaceKey,
+				isGuest,
+			}: {
+				workspaceKey: string;
+				isGuest: boolean;
+			}) {
+				latestWorkspaceCtx = useOpenCutWorkspace();
+				EditorCore.getInstance();
+				return <div data-key={workspaceKey} data-guest={String(isGuest)} />;
+			}
+
+			const render = (state: NimiShellState) =>
+				renderToStaticMarkup(
+					<NimiShellProvider value={state}>
+						<OpenCutWorkspaceGate
+							allowGuest
+							renderWorkspace={(workspaceKey, { isGuest }) => (
+								<FakeWorkspace
+									key={workspaceKey}
+									workspaceKey={workspaceKey}
+									isGuest={isGuest}
+								/>
+							)}
+							renderWaiting={() => <div data-waiting="true" />}
+						/>
+					</NimiShellProvider>,
+				);
+
+			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
+			const guestEditor = EditorCore.peekInstance()!;
+			await ensureGuestEntryProject();
+			await guestEditor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
+
+			// Alice signs in and saves a copy to Alice's My Projects.
+			const accountA = createMockNimiScope("web-acct-a-toast");
+			const aliceState = makeShellState(
+				{
+					...makeSnapshot(
+						{
+							status: "signed-in",
+							user: { displayName: "Alice", handle: "@alice", avatarUrl: null },
+							viewKey: "identity-a",
+							signal: new AbortController().signal,
+						},
+						accountA.scope,
+					),
+					webView: { viewKey: "web-view-a", scope: accountA.scope },
+				},
+				accountA.scope,
+			);
+			render(aliceState);
+
+			const aliceCopy =
+				await latestWorkspaceCtx!.saveGuestProjectCopyToPersonal();
+			expect(aliceCopy).not.toBeNull();
+			expect(capturedActionOnClick).not.toBeNull();
+			expect(toastErrorSpy).not.toHaveBeenCalled();
+
+			// Before the toast dismisses, Bob becomes the active signed-in identity
+			// (intentionally NOT aborting accountA so only the live identity guard can block switching).
+			const accountB = createMockNimiScope("web-acct-b-toast");
+			const bobState = makeShellState(
+				{
+					...makeSnapshot(
+						{
+							status: "signed-in",
+							user: { displayName: "Bob", handle: "@bob", avatarUrl: null },
+							viewKey: "identity-b",
+							signal: new AbortController().signal,
+						},
+						accountB.scope,
+					),
+					webView: { viewKey: "web-view-b", scope: accountB.scope },
+				},
+				accountB.scope,
+			);
+			render(bobState);
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(latestWorkspaceCtx!.connectedScope).toBe(accountB.scope);
+
+			// Clicking Alice's stale toast action MUST hit the identity guard,
+			// report "Signed-in account changed", and keep Bob in guest workspace!
+			capturedActionOnClick!();
+			await Promise.resolve();
+			expect(toastErrorSpy).toHaveBeenCalledTimes(1);
+			expect(toastErrorSpy.mock.calls[0]?.[0]).toBe("Signed-in account changed");
+			const afterStaleClickHtml = render(bobState);
+			expect(afterStaleClickHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
+			expect(afterStaleClickHtml).toContain('data-guest="true"');
+			expect(EditorCore.peekInstance()).toBe(guestEditor);
+			expect(storageService.isGuestMode()).toBe(true);
+			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
+		} finally {
+			toastSuccessSpy.mockRestore();
+			toastErrorSpy.mockRestore();
 			globalThis.indexedDB = originalIndexedDB;
 		}
 	});

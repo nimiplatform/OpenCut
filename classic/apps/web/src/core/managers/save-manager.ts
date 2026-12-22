@@ -10,6 +10,8 @@ export class SaveManager {
 	private storageAvailable = true;
 	private isSaving = false;
 	private hasPendingSave = false;
+	private dirtyRevision = 0;
+	private activeSavePromise: Promise<void> | null = null;
 	private saveTimer: ReturnType<typeof setTimeout> | null = null;
 	private unsubscribeHandlers: Array<() => void> = [];
 
@@ -67,13 +69,29 @@ export class SaveManager {
 
 	markDirty({ force = false }: { force?: boolean } = {}): void {
 		if (this.isPaused && !force) return;
+		this.dirtyRevision += 1;
 		this.hasPendingSave = true;
 		this.queueSave();
 	}
 
 	async flush(): Promise<void> {
-		this.hasPendingSave = true;
-		await this.saveNow();
+		if (!this.activeSavePromise) {
+			this.hasPendingSave = true;
+			await this.saveNow();
+		} else {
+			await this.activeSavePromise;
+			if (this.hasPendingSave && !this.activeSavePromise) {
+				await this.saveNow();
+			}
+		}
+
+		while (this.activeSavePromise) {
+			await this.activeSavePromise;
+		}
+	}
+
+	getDirtyRevision(): number {
+		return this.dirtyRevision;
 	}
 
 	getIsDirty(): boolean {
@@ -86,7 +104,7 @@ export class SaveManager {
 			clearTimeout(this.saveTimer);
 		}
 		this.saveTimer = setTimeout(() => {
-			void this.saveNow();
+			void this.saveNow().catch(() => {});
 		}, this.debounceMs);
 	}
 
@@ -94,7 +112,7 @@ export class SaveManager {
 		if (!this.storageAvailable || this.isSaving) return;
 		if (!this.hasPendingSave) return;
 
-		const activeProject = this.editor.project.getActive();
+		const activeProject = this.editor.project.getActiveOrNull();
 		if (!activeProject) return;
 		if (this.editor.project.getIsLoading()) return;
 		if (this.editor.project.getMigrationState().isMigrating) return;
@@ -103,14 +121,32 @@ export class SaveManager {
 		this.hasPendingSave = false;
 		this.clearTimer();
 
-		try {
-			await this.editor.project.saveCurrentProject();
-		} finally {
-			this.isSaving = false;
-			if (this.hasPendingSave) {
-				this.queueSave();
+		let run: Promise<void> | null = null;
+		let finished = false;
+		run = (async () => {
+			let saved = false;
+			try {
+				saved = await this.editor.project.saveCurrentProject();
+			} finally {
+				const editedDuringSave = this.hasPendingSave;
+				if (!saved) {
+					this.hasPendingSave = true;
+				}
+				this.isSaving = false;
+				finished = true;
+				if (run !== null && this.activeSavePromise === run) {
+					this.activeSavePromise = null;
+				}
+				if (editedDuringSave) {
+					this.queueSave();
+				}
 			}
+		})();
+
+		if (!finished) {
+			this.activeSavePromise = run;
 		}
+		await run;
 	}
 
 	private clearTimer(): void {

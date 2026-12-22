@@ -43,6 +43,10 @@ export type OpenCutWorkspaceTarget =
 			readonly kind: "waiting";
 	  };
 
+export interface SaveGuestProjectCopyResult extends CopyGuestProjectResult {
+	readonly editedDuringCopy: boolean;
+}
+
 export interface OpenCutWorkspaceContextValue {
 	readonly isGuestWorkspace: boolean;
 	readonly connectedScope: NimiAppScope | null;
@@ -53,7 +57,7 @@ export interface OpenCutWorkspaceContextValue {
 	}) => Promise<boolean>;
 	readonly saveGuestProjectCopyToPersonal: (options?: {
 		projectId?: string;
-	}) => Promise<CopyGuestProjectResult | null>;
+	}) => Promise<SaveGuestProjectCopyResult | null>;
 }
 
 const DEFAULT_WORKSPACE_CONTEXT: OpenCutWorkspaceContextValue = {
@@ -73,12 +77,19 @@ export function useOpenCutWorkspace(): OpenCutWorkspaceContextValue {
 	return useContext(OpenCutWorkspaceContext);
 }
 
+interface LiveShellState {
+	readonly snapshot: NimiAppSessionSnapshot;
+	readonly scope: NimiAppScope | null;
+	readonly revoked: boolean;
+}
+
 const scopeWorkspaceIds = new WeakMap<NimiAppScope, number>();
 let nextScopeWorkspaceId = 1;
 let mountedViewKey: string | null = null;
 let retainedGuestWorkspace = false;
 let pendingPersonalSwitch = false;
 let pendingPersonalHash: string | null = null;
+let latestShellState: LiveShellState | null = null;
 let workspaceControllerRevision = 0;
 const workspaceControllerListeners = new Set<() => void>();
 
@@ -432,6 +443,7 @@ export function syncEditorWorkspaceScope(
 		});
 		return;
 	}
+	latestShellState = null;
 	syncEditorWorkspaceTarget({ kind: "waiting" });
 }
 
@@ -463,12 +475,7 @@ export function OpenCutWorkspaceGate({
 		? null
 		: resolveAuthorizedScope(snapshot, scope);
 
-	const latestShellRef = useRef({
-		snapshot,
-		scope,
-		revoked: effectiveRevoked,
-	});
-	latestShellRef.current = {
+	latestShellState = {
 		snapshot,
 		scope,
 		revoked: effectiveRevoked,
@@ -476,6 +483,7 @@ export function OpenCutWorkspaceGate({
 
 	const [isCopyingToPersonal, setIsCopyingToPersonal] = useState(false);
 	const isCopyingRef = useRef(false);
+	const isSwitchingRef = useRef(false);
 
 	const target = resolveWorkspaceTarget({
 		snapshot,
@@ -492,45 +500,74 @@ export function OpenCutWorkspaceGate({
 
 	const openPersonalWorkspace = useCallback(
 		async (options?: { projectId?: string }): Promise<boolean> => {
+			if (isCopyingRef.current || isSwitchingRef.current) return false;
 			if (!storageService.isGuestMode()) return false;
-			const current = latestShellRef.current;
-			if (current.revoked) return false;
+			const current = latestShellState;
+			if (!current || current.revoked) return false;
 			const initialScope = resolveAuthorizedScope(
 				current.snapshot,
 				current.scope,
 			);
 			if (!initialScope) return false;
+			const initialIdentityViewKey =
+				current.snapshot.identity.status === "signed-in"
+					? current.snapshot.identity.viewKey
+					: null;
 
-			const editor = EditorCore.peekInstance();
-			if (
-				editor &&
-				storageService.isGuestMode() &&
-				editor.project.getActiveOrNull() &&
-				editor.save.getIsDirty()
-			) {
-				try {
-					await editor.save.flush();
-				} catch (error) {
-					console.error(
-						"Failed to flush local guest draft before opening My Projects:",
-						error,
-					);
+			isSwitchingRef.current = true;
+			try {
+				const editor = EditorCore.peekInstance();
+				if (
+					editor &&
+					storageService.isGuestMode() &&
+					editor.project.getActiveOrNull() &&
+					editor.save.getIsDirty()
+				) {
+					let flushThrew = false;
+					try {
+						await editor.save.flush();
+					} catch (error) {
+						flushThrew = true;
+						console.error(
+							"Failed to flush local guest draft before opening My Projects:",
+							error,
+						);
+					}
+					if (flushThrew || editor.save.getIsDirty()) {
+						toast.error("Could not save your local edits", {
+							description:
+								"Your local editor stayed open so nothing was lost. Please try again.",
+						});
+						return false;
+					}
 				}
-			}
 
-			const afterFlush = latestShellRef.current;
-			const activeScope = afterFlush.revoked
-				? null
-				: resolveAuthorizedScope(afterFlush.snapshot, afterFlush.scope);
-			if (!activeScope || !storageService.isGuestMode()) {
-				toast.error("Unable to open My Projects", {
-					description: "Reconnect to Nimi and try again.",
-				});
-				return false;
-			}
+				const afterFlush = latestShellState;
+				const activeScope =
+					!afterFlush || afterFlush.revoked
+						? null
+						: resolveAuthorizedScope(afterFlush.snapshot, afterFlush.scope);
+				const afterFlushIdentityViewKey =
+					afterFlush && afterFlush.snapshot.identity.status === "signed-in"
+						? afterFlush.snapshot.identity.viewKey
+						: null;
+				if (
+					!activeScope ||
+					!storageService.isGuestMode() ||
+					(options?.projectId !== undefined &&
+						afterFlushIdentityViewKey !== initialIdentityViewKey)
+				) {
+					toast.error("Unable to open My Projects", {
+						description: "Reconnect to Nimi and try again.",
+					});
+					return false;
+				}
 
-			requestPersonalWorkspaceSwitch({ projectId: options?.projectId });
-			return true;
+				requestPersonalWorkspaceSwitch({ projectId: options?.projectId });
+				return true;
+			} finally {
+				isSwitchingRef.current = false;
+			}
 		},
 		[],
 	);
@@ -538,28 +575,54 @@ export function OpenCutWorkspaceGate({
 	const saveGuestProjectCopyToPersonal = useCallback(
 		async (options?: {
 			projectId?: string;
-		}): Promise<CopyGuestProjectResult | null> => {
-			if (isCopyingRef.current) return null;
+		}): Promise<SaveGuestProjectCopyResult | null> => {
+			if (isCopyingRef.current || isSwitchingRef.current) return null;
 			if (!storageService.isGuestMode()) return null;
-			const current = latestShellRef.current;
-			const liveScope = current.revoked
-				? null
-				: resolveAuthorizedScope(current.snapshot, current.scope);
-			if (!liveScope) {
+			const current = latestShellState;
+			const liveScope =
+				!current || current.revoked
+					? null
+					: resolveAuthorizedScope(current.snapshot, current.scope);
+			if (!liveScope || !current) {
 				toast.error("Connect to Nimi first", {
 					description:
 						"Sign in and connect to Nimi before saving a copy to My Projects.",
 				});
 				return null;
 			}
+			const sourceIdentityViewKey =
+				current.snapshot.identity.status === "signed-in"
+					? current.snapshot.identity.viewKey
+					: null;
 
 			const editor = EditorCore.peekInstance();
-			const sourceProjectId =
-				options?.projectId ?? editor?.project.getActiveOrNull()?.metadata.id;
+			const activeProjectId =
+				editor?.project.getActiveOrNull()?.metadata.id ?? null;
+			const sourceProjectId = options?.projectId ?? activeProjectId;
 			if (!sourceProjectId) {
 				return null;
 			}
 
+			const isCopyingActiveProject =
+				editor !== null && activeProjectId === sourceProjectId;
+			let mutatedDuringCopy = false;
+			const initialDirtyRevision = isCopyingActiveProject
+				? editor.save.getDirtyRevision()
+				: 0;
+			const unsubscribers: Array<() => void> = [];
+			if (isCopyingActiveProject) {
+				const markEdited = () => {
+					mutatedDuringCopy = true;
+				};
+				unsubscribers.push(
+					editor.scenes.subscribe(markEdited),
+					editor.timeline.subscribe(markEdited),
+					editor.media.subscribe(markEdited),
+				);
+			}
+
+			let result: SaveGuestProjectCopyResult | null = null;
+			let canOpenCopyNow = false;
 			isCopyingRef.current = true;
 			setIsCopyingToPersonal(true);
 			try {
@@ -569,27 +632,31 @@ export function OpenCutWorkspaceGate({
 					editor,
 				});
 
-				const afterCopy = latestShellRef.current;
-				const verifiedScope = afterCopy.revoked
-					? null
-					: resolveAuthorizedScope(afterCopy.snapshot, afterCopy.scope);
-				if (
-					!verifiedScope ||
-					verifiedScope !== liveScope ||
-					!storageService.isGuestMode()
-				) {
-					toast.error("Could not switch to My Projects", {
-						description:
-							"Your Nimi connection changed while copying. Your local draft is still open.",
-					});
-					return null;
-				}
+				const editedDuringCopy =
+					isCopyingActiveProject &&
+					(mutatedDuringCopy ||
+						editor.save.getDirtyRevision() !== initialDirtyRevision);
 
-				requestPersonalWorkspaceSwitch({ projectId: copied.projectId });
-				toast.success("Saved copy to My Projects", {
-					description: `"${copied.projectName}" is now open in your Nimi library. Your local draft stays on this device.`,
-				});
-				return copied;
+				const afterCopy = latestShellState;
+				const verifiedScope =
+					!afterCopy || afterCopy.revoked
+						? null
+						: resolveAuthorizedScope(afterCopy.snapshot, afterCopy.scope);
+				const afterCopyIdentityViewKey =
+					afterCopy && afterCopy.snapshot.identity.status === "signed-in"
+						? afterCopy.snapshot.identity.viewKey
+						: null;
+				canOpenCopyNow =
+					Boolean(verifiedScope) &&
+					verifiedScope === liveScope &&
+					sourceIdentityViewKey !== null &&
+					afterCopyIdentityViewKey === sourceIdentityViewKey &&
+					storageService.isGuestMode();
+
+				result = {
+					...copied,
+					editedDuringCopy,
+				};
 			} catch (error) {
 				toast.error("Failed to save copy to My Projects", {
 					description:
@@ -599,11 +666,52 @@ export function OpenCutWorkspaceGate({
 				});
 				return null;
 			} finally {
+				for (const unsubscribe of unsubscribers) {
+					unsubscribe();
+				}
 				isCopyingRef.current = false;
 				setIsCopyingToPersonal(false);
 			}
+
+			const savedCopy = result;
+			toast.success("Saved copy to My Projects", {
+				description: savedCopy.editedDuringCopy
+					? `"${savedCopy.projectName}" was copied to My Projects. You made new edits while copying, so your local draft stayed open.`
+					: `"${savedCopy.projectName}" was saved to My Projects. Your local draft stayed open on this device.`,
+				...(canOpenCopyNow
+					? {
+							action: {
+								label: "Open in My Projects",
+								onClick: () => {
+									const latest = latestShellState;
+									const currentIdentityViewKey =
+										latest &&
+										!latest.revoked &&
+										latest.snapshot.identity.status === "signed-in" &&
+										!latest.snapshot.identity.signal.aborted
+											? latest.snapshot.identity.viewKey
+											: null;
+									if (
+										sourceIdentityViewKey === null ||
+										currentIdentityViewKey !== sourceIdentityViewKey
+									) {
+										toast.error("Signed-in account changed", {
+											description:
+												"This copy was saved under a different Nimi account. Your local draft stayed open.",
+										});
+										return;
+									}
+									void openPersonalWorkspace({
+										projectId: savedCopy.projectId,
+									});
+								},
+							},
+						}
+					: {}),
+			});
+			return savedCopy;
 		},
-		[],
+		[openPersonalWorkspace],
 	);
 
 	const isGuestWorkspace = target.kind === "guest";
