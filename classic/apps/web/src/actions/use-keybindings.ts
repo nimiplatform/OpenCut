@@ -22,6 +22,8 @@ export function useKeybindingsListener() {
 	useEffect(() => {
 		const eventOptions: AddEventListenerOptions = { capture: true };
 		const handleKeyDown = (ev: KeyboardEvent) => {
+			// The document capture listener runs before Nimi Center handles its own keys.
+			if (ev.target instanceof Element && ev.target.closest("nimi-shell")) return;
 			const normalizedKey = (ev.key ?? "").toLowerCase();
 
 			if (overlayDepth > 0 || isLoadingProject || isRecording) {
