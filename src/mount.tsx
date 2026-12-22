@@ -2,17 +2,16 @@ import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
-import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 import { EditorCore } from '@/core';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ensureGuestEntryProject } from '@/nimi/guest-sample';
-import { NimiShellProvider, OpenCutThemeProvider } from '@/nimi/shell-context';
+import { NimiShellProvider, OpenCutThemeProvider, type OpenCutSnapshot } from '@/nimi/shell-context';
 import {
   OpenCutWorkspaceGate,
   readStoredActiveGuestEdit,
   resolveAuthorizedScope,
   resolveWorkspaceTarget,
-  syncEditorWorkspaceScope,
+  resetEditorWorkspace,
   syncEditorWorkspaceTarget,
   teardownActiveEditorCore,
 } from '@/nimi/workspace-scope';
@@ -24,7 +23,7 @@ import '@/app/globals.css';
 export {
   resolveAuthorizedScope,
   resolveWorkspaceTarget,
-  syncEditorWorkspaceScope,
+  resetEditorWorkspace,
   syncEditorWorkspaceTarget,
   teardownActiveEditorCore,
 };
@@ -100,7 +99,7 @@ function WaitingForSession({
   snapshot,
   revoked,
 }: {
-  snapshot: NimiAppSessionSnapshot;
+  snapshot: OpenCutSnapshot;
   revoked: boolean;
 }) {
   const message = revoked
@@ -144,6 +143,6 @@ export function mountEditor() {
   );
   return () => {
     root.unmount();
-    syncEditorWorkspaceScope(null);
+    resetEditorWorkspace();
   };
 }

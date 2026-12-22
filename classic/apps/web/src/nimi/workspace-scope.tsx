@@ -9,16 +9,13 @@ import {
 	type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import type {
-	NimiAppScope,
-	NimiAppSessionSnapshot,
-} from "@nimiplatform/app-shell";
+import type { NimiAppScope } from "@nimiplatform/app-shell";
 import { EditorCore } from "@/core";
 import {
 	copyGuestProjectToNimiScope,
 	type CopyGuestProjectResult,
 } from "@/nimi/guest-project-transfer";
-import { useNimiShellState } from "@/nimi/shell-context";
+import { useNimiShellState, type OpenCutSnapshot } from "@/nimi/shell-context";
 import { storageService } from "@/services/storage/service";
 
 export const GUEST_WORKSPACE_KEY = "guest:local";
@@ -78,13 +75,11 @@ export function useOpenCutWorkspace(): OpenCutWorkspaceContextValue {
 }
 
 interface LiveShellState {
-	readonly snapshot: NimiAppSessionSnapshot;
+	readonly snapshot: OpenCutSnapshot;
 	readonly scope: NimiAppScope | null;
 	readonly revoked: boolean;
 }
 
-const scopeWorkspaceIds = new WeakMap<NimiAppScope, number>();
-let nextScopeWorkspaceId = 1;
 let mountedViewKey: string | null = null;
 let retainedGuestWorkspace = false;
 let pendingPersonalSwitch = false;
@@ -203,15 +198,6 @@ export function requestPersonalWorkspaceSwitch({
 	emitWorkspaceControllerChange();
 }
 
-export function getScopeWorkspaceKey(scope: NimiAppScope): string {
-	let id = scopeWorkspaceIds.get(scope);
-	if (id === undefined) {
-		id = nextScopeWorkspaceId++;
-		scopeWorkspaceIds.set(scope, id);
-	}
-	return `${scope.viewKey}:${id}`;
-}
-
 export function teardownActiveEditorCore(expected?: EditorCore | null): void {
 	const existing = EditorCore.peekInstance();
 	if (!existing) return;
@@ -223,29 +209,27 @@ export function teardownActiveEditorCore(expected?: EditorCore | null): void {
 }
 
 export function resolveAuthorizedScope(
-	snapshot: NimiAppSessionSnapshot,
+	snapshot: OpenCutSnapshot,
 	scope: NimiAppScope | null,
 ): NimiAppScope | null {
-	if (snapshot.identity.status !== "signed-in" || snapshot.pendingRevocation) {
+	if (snapshot.identity.status !== "signed-in" || snapshot.revoked) {
 		return null;
 	}
 	if (snapshot.identity.signal.aborted) return null;
-	if (!scope || scope.signal.aborted) return null;
+	if (!scope || scope !== snapshot.view?.scope || scope.signal.aborted) return null;
 	return scope;
 }
 
 export function resolveWorkspaceTarget({
 	snapshot,
 	scope,
-	revoked = false,
 	allowGuest = true,
 	currentViewKey = mountedViewKey,
 	hasActiveGuestEdit,
 	preferPersonalWorkspace = pendingPersonalSwitch,
 }: {
-	snapshot: NimiAppSessionSnapshot;
+	snapshot: OpenCutSnapshot;
 	scope: NimiAppScope | null;
-	revoked?: boolean;
 	allowGuest?: boolean;
 	currentViewKey?: string | null;
 	hasActiveGuestEdit?: boolean;
@@ -256,7 +240,7 @@ export function resolveWorkspaceTarget({
 	// Revocation always locks cold starts and authenticated personal workspaces
 	// immediately, while preserving an already-mounted local guest workspace
 	// (which holds zero personal Nimi data).
-	if (revoked || snapshot.pendingRevocation) {
+	if (snapshot.revoked) {
 		if (allowGuest && isInGuestWorkspace) {
 			return { kind: "guest", viewKey: GUEST_WORKSPACE_KEY };
 		}
@@ -264,12 +248,9 @@ export function resolveWorkspaceTarget({
 	}
 
 	const activeScope = resolveAuthorizedScope(snapshot, scope);
-	const webKey =
-		snapshot.identity.status === "signed-in" &&
-		!snapshot.identity.signal.aborted &&
-		!snapshot.pendingRevocation
-			? snapshot.webView?.viewKey ?? null
-			: null;
+	const viewKey = snapshot.identity.status === "signed-in" && !snapshot.identity.signal.aborted
+		? snapshot.view?.viewKey
+		: undefined;
 
 	// Never flash guest on cold start while initial session status is checking,
 	// but keep an already-mounted guest workspace alive across background rechecks.
@@ -293,19 +274,19 @@ export function resolveWorkspaceTarget({
 		return { kind: "guest", viewKey: GUEST_WORKSPACE_KEY };
 	}
 
-	if (activeScope) {
+	if (activeScope && viewKey) {
 		return {
 			kind: "authenticated",
-			viewKey: webKey ?? getScopeWorkspaceKey(activeScope),
+			viewKey,
 			scope: activeScope,
 		};
 	}
 
 	// A retained Web view owns the timeline across transient disconnects.
-	if (webKey && webKey === currentViewKey) {
+	if (viewKey && viewKey === currentViewKey) {
 		return {
 			kind: "authenticated",
-			viewKey: webKey,
+			viewKey,
 			scope: null,
 		};
 	}
@@ -419,30 +400,7 @@ export function syncEditorWorkspaceTarget(
 	EditorCore.peekInstance()?.save.setStorageAvailable(Boolean(nextScope));
 }
 
-export function syncEditorWorkspaceScope(
-	scope: NimiAppScope | null,
-	viewKey: string | null = scope && getScopeWorkspaceKey(scope),
-): void {
-	if (scope) {
-		syncEditorWorkspaceTarget({
-			kind: "authenticated",
-			viewKey: viewKey ?? getScopeWorkspaceKey(scope),
-			scope,
-		});
-		return;
-	}
-	if (viewKey === GUEST_WORKSPACE_KEY) {
-		syncEditorWorkspaceTarget({ kind: "guest", viewKey: GUEST_WORKSPACE_KEY });
-		return;
-	}
-	if (viewKey) {
-		syncEditorWorkspaceTarget({
-			kind: "authenticated",
-			viewKey,
-			scope: null,
-		});
-		return;
-	}
+export function resetEditorWorkspace(): void {
 	latestShellState = null;
 	syncEditorWorkspaceTarget({ kind: "waiting" });
 }
@@ -457,7 +415,7 @@ export function OpenCutWorkspaceGate({
 		context: { isGuest: boolean },
 	) => ReactNode;
 	renderWaiting: (
-		snapshot: NimiAppSessionSnapshot,
+		snapshot: OpenCutSnapshot,
 		context: { revoked: boolean },
 	) => ReactNode;
 	allowGuest?: boolean;
@@ -467,8 +425,8 @@ export function OpenCutWorkspaceGate({
 		getWorkspaceControllerRevision,
 		getWorkspaceControllerRevision,
 	);
-	const { shell, snapshot, scope, revoked = false } = useNimiShellState();
-	const effectiveRevoked = revoked || snapshot.pendingRevocation;
+	const { shell, snapshot, scope } = useNimiShellState();
+	const effectiveRevoked = snapshot.revoked;
 	const guestAllowed =
 		allowGuest ?? shell?.bootstrap.accessMode !== "auth-required";
 	const connectedScope = effectiveRevoked
@@ -488,7 +446,6 @@ export function OpenCutWorkspaceGate({
 	const target = resolveWorkspaceTarget({
 		snapshot,
 		scope,
-		revoked: effectiveRevoked,
 		allowGuest: guestAllowed,
 	});
 	syncEditorWorkspaceTarget(target, {

@@ -101,7 +101,6 @@ export function Captions() {
 		shell,
 		scope: liveScope,
 		snapshot,
-		revoked = false,
 	} = useNimiShellState();
 	const needsModel = processing.status === "idle" && processing.modelIssue;
 	useEffect(() => {
@@ -126,7 +125,7 @@ export function Captions() {
 		if (liveScope === boundScope) {
 			observedRequestScopeMatched.current = true;
 		}
-		const sessionRevoked = revoked || snapshot.pendingRevocation;
+		const sessionRevoked = snapshot.revoked;
 		const sessionSignedOut =
 			snapshot.identity.status === "signed-out" ||
 			snapshot.identity.status === "unavailable";
@@ -140,9 +139,8 @@ export function Captions() {
 		}
 	}, [
 		liveScope,
-		revoked,
 		snapshot.identity.status,
-		snapshot.pendingRevocation,
+		snapshot.revoked,
 	]);
 	useEffect(() => {
 		mountedRef.current = true;

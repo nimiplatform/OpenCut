@@ -18,7 +18,8 @@ import {
 	isGuestProjectId,
 	readStoredActiveGuestEdit,
 	rememberActiveGuestEdit,
-	syncEditorWorkspaceScope,
+	resetEditorWorkspace,
+	syncEditorWorkspaceTarget,
 	teardownActiveEditorCore,
 	useOpenCutWorkspace,
 	type OpenCutWorkspaceContextValue,
@@ -48,7 +49,9 @@ function makeSnapshot(
 		busy: "none",
 		issue: null,
 		pendingRevocation: false,
-		webView: scope ? { viewKey: scope.viewKey, scope } : null,
+		revoked: false,
+		webView: null,
+		view: scope ? { viewKey: scope.viewKey, scope } : null,
 	};
 }
 
@@ -60,7 +63,6 @@ function makeShellState(
 		shell: null,
 		scope,
 		snapshot,
-		viewKey: scope?.viewKey ?? "pending",
 	};
 }
 
@@ -154,7 +156,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			await storageService.clearAllData();
 		}
 		clearActiveGuestEdit();
-		syncEditorWorkspaceScope(null);
+		resetEditorWorkspace();
 		if (originalWindowDescriptor) {
 			Object.defineProperty(globalThis, "window", originalWindowDescriptor);
 		} else {
@@ -211,10 +213,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 
 		// revoked even with allowGuest=true must remain locked!
 		const revokedHtml = renderGate(
-			{
-				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
-				revoked: true,
-			},
+			makeShellState({ ...makeSnapshot({ status: "signed-out" }, null), revoked: true }, null),
 			true,
 		);
 		expect(revokedHtml).toContain("data-revoked=\"true\"");
@@ -309,7 +308,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, accountA.scope),
-						webView: { viewKey: "web-view-a", scope: accountA.scope },
+						view: { viewKey: "web-view-a", scope: accountA.scope },
 					},
 					accountA.scope,
 				),
@@ -335,7 +334,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, null),
-						webView: { viewKey: "web-view-a", scope: null },
+						view: { viewKey: "web-view-a", scope: null },
 					},
 					null,
 				),
@@ -347,10 +346,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(editorA.save.getIsDirty()).toBe(true);
 
 			// 4. Revocation locks immediately, tears down editorA, NEVER falls back to guest mode!
-			const revokedHtml = render({
-				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
-				revoked: true,
-			});
+			const revokedHtml = render(makeShellState({ ...makeSnapshot({ status: "signed-out" }, null), revoked: true }, null));
 			expect(revokedHtml).toContain('data-waiting="true"');
 			expect(revokedHtml).toContain('data-revoked="true"');
 			expect(EditorCore.peekInstance()).toBeNull();
@@ -369,7 +365,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityB, accountB.scope),
-						webView: { viewKey: "web-view-b", scope: accountB.scope },
+						view: { viewKey: "web-view-b", scope: accountB.scope },
 					},
 					accountB.scope,
 				),
@@ -412,7 +408,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		function render(scope: NimiAppScope | null, admitted = true) {
 			const state = makeShellState({
 				...makeSnapshot(identity, scope),
-				webView: admitted ? { viewKey: "web-1", scope } : null,
+				view: admitted ? { viewKey: "web-1", scope } : null,
 			}, scope);
 			return renderToStaticMarkup(
 				<NimiShellProvider value={state}>
@@ -462,7 +458,8 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		expect(editor.save.getIsDirty()).toBe(false);
 		expect(recovered.jsonFiles.size).toBeGreaterThan(0);
 
-		expect(render(null, false)).toContain("waiting");
+		// A withdrawn view ends the edit even if the transport still reports a live scope.
+		expect(render(recovered.scope, false)).toContain("waiting");
 		expect(EditorCore.peekInstance()).toBeNull();
 		expect(storageService.getNimiScope()).toBeNull();
 	});
@@ -725,7 +722,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 					{
 						...makeSnapshot(identityA, null),
 						runtime: { status: "connecting", stage: "connecting" },
-						webView: null,
+						view: null,
 					},
 					null,
 				),
@@ -740,7 +737,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, accountA.scope),
-						webView: { viewKey: "web-view-a", scope: accountA.scope },
+						view: { viewKey: "web-view-a", scope: accountA.scope },
 					},
 					accountA.scope,
 				),
@@ -878,7 +875,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, accountA.scope),
-						webView: { viewKey: "web-view-a", scope: accountA.scope },
+						view: { viewKey: "web-view-a", scope: accountA.scope },
 					},
 					accountA.scope,
 				),
@@ -904,10 +901,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			accountA.controller.abort();
 			await expect(inFlightTranscribe).rejects.toThrow();
 
-			const afterRevokeHtml = render({
-				...makeShellState(makeSnapshot({ status: "signed-out" }, null), null),
-				revoked: true,
-			});
+			const afterRevokeHtml = render(makeShellState({ ...makeSnapshot({ status: "signed-out" }, null), revoked: true }, null));
 			expect(afterRevokeHtml).toContain(`data-key="${GUEST_WORKSPACE_KEY}"`);
 			expect(afterRevokeHtml).toContain('data-guest="true"');
 			expect(EditorCore.peekInstance()).toBe(guestEditor);
@@ -936,7 +930,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityB, accountB.scope),
-						webView: { viewKey: "web-view-b", scope: accountB.scope },
+						view: { viewKey: "web-view-b", scope: accountB.scope },
 					},
 					accountB.scope,
 				),
@@ -1032,7 +1026,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			const signedInState = makeShellState(
 				{
 					...makeSnapshot(identityA, accountA.scope),
-					webView: { viewKey: "web-view-a", scope: accountA.scope },
+					view: { viewKey: "web-view-a", scope: accountA.scope },
 				},
 				accountA.scope,
 			);
@@ -1208,7 +1202,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 						},
 						accountA.scope,
 					),
-					webView: { viewKey: "web-view-a", scope: accountA.scope },
+					view: { viewKey: "web-view-a", scope: accountA.scope },
 				},
 				accountA.scope,
 			);
@@ -1329,7 +1323,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 						},
 						accountA.scope,
 					),
-					webView: { viewKey: "web-view-a", scope: accountA.scope },
+					view: { viewKey: "web-view-a", scope: accountA.scope },
 				},
 				accountA.scope,
 			);
@@ -1486,7 +1480,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			const signedInState = makeShellState(
 				{
 					...makeSnapshot(identityA, accountA.scope),
-					webView: { viewKey: "web-view-a", scope: accountA.scope },
+					view: { viewKey: "web-view-a", scope: accountA.scope },
 				},
 				accountA.scope,
 			);
@@ -1508,7 +1502,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			// 2. Simulate full-page Web OAuth redirect reload from an active guest edit:
 			//    fresh mountedViewKey (null), sessionStorage has active guest projectId,
 			//    and OAuth clearCallback restored #/editor/<projectId>.
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			mockWindow.location.hash = `#/editor/${GUEST_SAMPLE_PROJECT_ID}`;
 			rememberActiveGuestEdit(GUEST_SAMPLE_PROJECT_ID);
 
@@ -1519,7 +1513,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(mockWindow.location.hash).toBe(`#/editor/${GUEST_SAMPLE_PROJECT_ID}`);
 
 			// 3. Cold-start authenticated user (fresh tab: empty sessionStorage, #/) enters personal workspace directly!
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			clearActiveGuestEdit();
 			mockWindow.location.hash = "#/";
 			const coldAuthHtml = render(signedInState);
@@ -1531,7 +1525,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			// 4. Custom UUID guest project (not prefixed opencut-guest-): stays in guest across sign-in,
 			//    stays in guest /projects after closing project (retainedGuestWorkspace) until explicit switch,
 			//    and preserves custom UUID across OAuth redirect reload!
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			mockWindow.location.hash = "#/";
 			render(makeShellState(makeSnapshot({ status: "signed-out" }, null), null));
 			const customGuestEditor = EditorCore.peekInstance()!;
@@ -1559,7 +1553,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(latestWorkspaceCtx!.canTransferOrSwitchToPersonal).toBe(true);
 
 			// OAuth reload on the custom UUID guest project also resumes guest workspace cleanly.
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			mockWindow.location.hash = `#/editor/${customGuestId}`;
 			rememberActiveGuestEdit(customGuestId);
 			const resumedCustomHtml = render(signedInState);
@@ -1642,7 +1636,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 					{
 						...makeSnapshot(identityA, null),
 						runtime: { status: "connecting", stage: "connecting" },
-						webView: null,
+						view: null,
 					},
 					null,
 				),
@@ -1659,7 +1653,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, accountA.scope),
-						webView: { viewKey: "web-view-a", scope: accountA.scope },
+						view: { viewKey: "web-view-a", scope: accountA.scope },
 					},
 					accountA.scope,
 				),
@@ -1679,7 +1673,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 			expect(isGuestProjectId(customUuid)).toBe(false);
 
 			// Reset to clean cold state BEFORE persisting continuity (simulating fresh page load).
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			clearActiveGuestEdit();
 			const reloadWindowCustom = makeMockWindow(`#/editor/${customUuid}`, "");
 			Object.defineProperty(globalThis, "window", {
@@ -1708,7 +1702,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 					{
 						...makeSnapshot(identityB, null),
 						runtime: { status: "connecting", stage: "connecting" },
-						webView: null,
+						view: null,
 					},
 					null,
 				),
@@ -1724,7 +1718,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityB, accountB.scope),
-						webView: { viewKey: "web-view-b", scope: accountB.scope },
+						view: { viewKey: "web-view-b", scope: accountB.scope },
 					},
 					accountB.scope,
 				),
@@ -1740,7 +1734,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 
 			// Scenario C: Cold-start authenticated user (fresh tab, NO stored guest continuity)
 			// through the exact same checking -> connecting -> connected frames enters personal workspace directly!
-			syncEditorWorkspaceScope(null);
+			resetEditorWorkspace();
 			clearActiveGuestEdit();
 			const freshAuthWindow = makeMockWindow("#/", "");
 			Object.defineProperty(globalThis, "window", {
@@ -1757,7 +1751,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 						{
 							...makeSnapshot(identityA, null),
 							runtime: { status: "connecting", stage: "connecting" },
-							webView: null,
+							view: null,
 						},
 						null,
 					),
@@ -1767,7 +1761,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 				makeShellState(
 					{
 						...makeSnapshot(identityA, accountA.scope),
-						webView: { viewKey: "web-view-a", scope: accountA.scope },
+						view: { viewKey: "web-view-a", scope: accountA.scope },
 					},
 					accountA.scope,
 				),
@@ -1782,7 +1776,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 	});
 
 	test("a pending project save preserves newer settings in the editor, follow-up write and guest copy", async () => {
-		syncEditorWorkspaceScope(null, GUEST_WORKSPACE_KEY);
+		syncEditorWorkspaceTarget({ kind: "guest", viewKey: GUEST_WORKSPACE_KEY });
 		const editor = EditorCore.getInstance();
 		const project = makeSampleProject(GUEST_SAMPLE_PROJECT_ID, "Guest cut");
 		project.metadata.thumbnail = "sample";
@@ -1840,7 +1834,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 		"a pending project save does not reactivate the previous project after %s",
 		async (action) => {
 			const backend = createMockNimiScope("project-switch");
-			syncEditorWorkspaceScope(backend.scope);
+			syncEditorWorkspaceTarget({ kind: "authenticated", viewKey: "project-switch", scope: backend.scope });
 			const editor = EditorCore.getInstance();
 			for (const id of ["first", "second"]) {
 				const project = makeSampleProject(id, id);
@@ -1875,7 +1869,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 
 		let saveManager: SaveManager | null = null;
 		try {
-			syncEditorWorkspaceScope(null, GUEST_WORKSPACE_KEY);
+			syncEditorWorkspaceTarget({ kind: "guest", viewKey: GUEST_WORKSPACE_KEY });
 			const editor = EditorCore.getInstance();
 			await ensureGuestEntryProject();
 			await editor.project.loadProject({ id: GUEST_SAMPLE_PROJECT_ID });
@@ -2069,7 +2063,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 						},
 						accountA.scope,
 					),
-					webView: { viewKey: "web-view-a", scope: accountA.scope },
+					view: { viewKey: "web-view-a", scope: accountA.scope },
 				},
 				accountA.scope,
 			);
@@ -2095,7 +2089,7 @@ describe("OpenCut workspace scope transitions & EditorCore singleton isolation",
 						},
 						accountB.scope,
 					),
-					webView: { viewKey: "web-view-b", scope: accountB.scope },
+					view: { viewKey: "web-view-b", scope: accountB.scope },
 				},
 				accountB.scope,
 			);

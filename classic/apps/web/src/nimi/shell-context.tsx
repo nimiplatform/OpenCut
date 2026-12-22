@@ -7,29 +7,24 @@ import {
   type NimiShellElement,
 } from '@nimiplatform/app-shell';
 
-const EMPTY_SNAPSHOT: NimiAppSessionSnapshot = Object.freeze({
+export type OpenCutSnapshot = Pick<NimiAppSessionSnapshot, 'identity' | 'view' | 'revoked'>;
+
+const EMPTY_SNAPSHOT: OpenCutSnapshot = Object.freeze({
   identity: { status: 'checking' as const },
-  runtime: { status: 'disconnected' as const },
-  busy: 'none' as const,
-  issue: null,
-  pendingRevocation: false,
-  webView: null,
+  revoked: false,
+  view: null,
 });
 
 export interface NimiShellState {
   readonly shell: NimiShellElement | null;
   readonly scope: NimiAppScope | null;
-  readonly snapshot: NimiAppSessionSnapshot;
-  readonly viewKey: string;
-  readonly revoked?: boolean;
+  readonly snapshot: OpenCutSnapshot;
 }
 
 const NimiShellContext = createContext<NimiShellState>({
   shell: null,
   scope: null,
   snapshot: EMPTY_SNAPSHOT,
-  viewKey: 'pending',
-  revoked: false,
 });
 
 export function NimiShellProvider({
@@ -57,91 +52,25 @@ function getReadyNimiShell(): NimiShellElement | null {
 
 function LiveNimiShellProvider({ children }: { children: ReactNode }) {
   const [shell, setShell] = useState<NimiShellElement | null>(getReadyNimiShell);
-  const [snapshot, setSnapshot] = useState<NimiAppSessionSnapshot>(
-    () => getReadyNimiShell()?.snapshot ?? EMPTY_SNAPSHOT,
+  const [snapshot, setSnapshot] = useState<OpenCutSnapshot>(
+    () => shell?.snapshot ?? EMPTY_SNAPSHOT,
   );
   const [scope, setScope] = useState<NimiAppScope | null>(
-    () => getReadyNimiShell()?.scope ?? null,
+    () => snapshot.view?.scope ?? null,
   );
-  const [revoked, setRevoked] = useState<boolean>(
-    () => getReadyNimiShell()?.snapshot.pendingRevocation ?? false,
-  );
-
   useEffect(() => {
     const controller = new AbortController();
-    let detach: (() => void) | null = null;
-
     const bind = (el: NimiShellElement) => {
       setShell(el);
-      setSnapshot(el.snapshot);
-      setScope(el.scope);
-      setRevoked((current) => {
-        if (el.snapshot.pendingRevocation) return true;
-        if (
-          el.snapshot.identity.status === 'signed-in' &&
-          el.snapshot.runtime.status === 'connected' &&
-          el.scope &&
-          !el.scope.signal.aborted
-        ) {
-          return false;
-        }
-        return current;
-      });
-      const isExplicitSignOut = (reason?: string) =>
-        !el.snapshot.pendingRevocation &&
-        (reason === 'signed-out' ||
-          (el.snapshot.identity.status === 'signed-out' &&
-            el.snapshot.runtime.status === 'disconnected' &&
-            el.snapshot.runtime.reason === 'signed-out'));
-      const onStateChange = () => {
-        setSnapshot(el.snapshot);
-        setScope(el.scope);
-        if (el.snapshot.pendingRevocation) {
-          setRevoked(true);
-        } else if (
-          (el.snapshot.identity.status === 'signed-in' &&
-            el.snapshot.runtime.status === 'connected' &&
-            el.scope &&
-            !el.scope.signal.aborted) ||
-          isExplicitSignOut()
-        ) {
-          setRevoked(false);
-        }
+      const sync = () => {
+        const next = el.snapshot;
+        setSnapshot(next);
+        setScope(next.view?.scope ?? null);
       };
-      const onScopeChange = (event: CustomEvent<{ reason?: string }>) => {
-        setScope(el.scope);
-        setSnapshot(el.snapshot);
-        if (event.detail?.reason === 'revoked') {
-          setRevoked(true);
-        } else if (
-          ((event.detail?.reason === 'connected' &&
-            el.scope &&
-            !el.scope.signal.aborted) ||
-            isExplicitSignOut(event.detail?.reason)) &&
-          !el.snapshot.pendingRevocation
-        ) {
-          setRevoked(false);
-        }
-      };
-      const onRevoked = () => {
-        setRevoked(true);
-        setScope(null);
-        setSnapshot(el.snapshot);
-      };
-      const onDisconnected = () => {
-        setScope(el.scope);
-        setSnapshot(el.snapshot);
-      };
-      el.addEventListener('nimi:state-change', onStateChange);
-      el.addEventListener('nimi:scope-change', onScopeChange);
-      el.addEventListener('nimi:revoked', onRevoked);
-      el.addEventListener('nimi:disconnected', onDisconnected);
-      detach = () => {
-        el.removeEventListener('nimi:state-change', onStateChange);
-        el.removeEventListener('nimi:scope-change', onScopeChange);
-        el.removeEventListener('nimi:revoked', onRevoked);
-        el.removeEventListener('nimi:disconnected', onDisconnected);
-      };
+      for (const name of ['nimi:state-change', 'nimi:scope-change', 'nimi:revoked'] as const) {
+        el.addEventListener(name, sync, { signal: controller.signal });
+      }
+      sync();
     };
 
     const existing = getReadyNimiShell();
@@ -157,7 +86,6 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
 
     return () => {
       controller.abort();
-      detach?.();
     };
   }, []);
 
@@ -176,20 +104,8 @@ function LiveNimiShellProvider({ children }: { children: ReactNode }) {
     };
   }, [scope]);
 
-  const viewKey = snapshot.webView?.viewKey
-    ?? (snapshot.identity.status === 'signed-in' ? snapshot.identity.viewKey : scope?.viewKey)
-    ?? 'default';
-
   return (
-    <NimiShellContext.Provider
-      value={{
-        shell,
-        scope,
-        snapshot,
-        viewKey,
-        revoked: revoked || snapshot.pendingRevocation,
-      }}
-    >
+    <NimiShellContext.Provider value={{ shell, scope, snapshot }}>
       {children}
     </NimiShellContext.Provider>
   );

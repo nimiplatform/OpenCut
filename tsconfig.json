@@ -4,7 +4,7 @@
     "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx",
     "strict": true, "skipLibCheck": true, "noEmit": true,
     "allowImportingTsExtensions": true, "resolveJsonModule": true,
-    "types": ["vite/client"], "paths": { "@/*": ["./classic/apps/web/src/*"] }
+    "types": ["vite/client", "node"], "paths": { "@/*": ["./classic/apps/web/src/*"] }
   },
   "include": ["src", "classic/apps/web/src/types/**/*.d.ts"]
 }
