@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [OpenCut-app/OpenCut](https://github.com/OpenCut-app/OpenCut)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/OpenCut/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 <table width="100%">
   <tr>
     <td align="left" width="120">
@@ -70,6 +76,8 @@ moon run desktop:dev   # see apps/desktop/README.md
 ```
 
 ## Contributing
+
+For the Nimi edition, [report issues to Nimi](https://github.com/nimiplatform/OpenCut/issues). The following channels are for the original project.
 
 We're not set up to take outside contributions yet while the architecture is being designed. If you want to follow along, ask questions, or just hang out, [join the Discord](https://discord.gg/zmR9N35cjK) or [open an issue](https://github.com/opencut-app/opencut/issues).
 
